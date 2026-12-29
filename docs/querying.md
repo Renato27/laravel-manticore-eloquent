@@ -32,7 +32,9 @@ Give `getWithFacets()` a `limit()`: without one it returns every match, as `get(
 [Row limits](#row-limits)), while the facets are counted over all the matches either way.
 
 A facet field must be a column or a JSON path such as `meta.author`, and an alias a plain name, since
-they go into the SQL unquoted. The rest of Manticore's
+they go into the SQL unquoted. A plain name holds letters of any alphabet, digits and `_`, and does
+not start with a digit ([non-ASCII names](migrations.md#names-in-other-alphabets) need a recent
+server). The rest of Manticore's
 [`FACET` syntax](https://manual.manticoresearch.com/Searching/Faceted_search), such as its own order
 and limit, is explicit, with any alias written right after the field. A facet returns 20 groups unless
 it sets a limit, and a limit past 1000 groups raises `max_matches` to it, which would cut it at 1000
@@ -47,13 +49,15 @@ otherwise:
 
 A facet on a JSON path is named by the path, and so is its column, such as `meta.author`. Laravel's
 `pluck('meta.author')` reads that as nested keys and finds nothing, so give the facet an alias:
-`facet('meta.author', 'author')`.
+`facet('meta.author', 'author')`. Facets are returned by name, so two with the same name leave only
+the last: give one an alias.
 
 `match()` takes Manticore's search syntax, such as `alpha -beta` or `@title cloud`, so a stray
 `(` in it is an error. For text typed by a user, use `matchText()`, which
 [escapes that syntax](https://manual.manticoresearch.com/Searching/Full_text_matching/Escaping), or
-Laravel's `whereFullText()`, which does the same. The manual notes that `*` cannot be escaped when it
-acts as a wildcard:
+Laravel's `whereFullText()`, which does the same. That covers the
+[operators written as words](https://manual.manticoresearch.com/Searching/Full_text_matching/Operators),
+such as `MAYBE` and `ZONE:`. The manual notes that `*` cannot be escaped when it acts as a wildcard:
 
 ```php
 Article::query()->matchText($request->input('q'))->get();
@@ -63,7 +67,8 @@ Article::query()->whereFullText(['title', 'body'], $request->input('q'))->get();
 
 Manticore [takes one `MATCH()` per query](https://manual.manticoresearch.com/Searching/Full_text_matching/Basic_usage),
 so several calls are combined into it, and `OR` between a match and a filter is not supported, so
-`orWhere()` next to `match()` fails with an error.
+`orWhere()` next to `match()` fails with an error. An empty text matches every document, and a text
+of nothing but spaces matches none, with a field or without one.
 
 Option names and values are never bound — Manticore's `OPTION` and `knn()` blocks take bare
 keywords, not quoted strings. There is no list of allowed options (the server keeps adding
@@ -117,6 +122,9 @@ Laravel's `->` paths work in filters, selects, ordering and updates:
 Article::where('meta->author->id', 7)->orderBy('meta->rank')->get();
 Article::where('id', 1)->update(['meta->rank' => 5]);
 ```
+
+Ordering by a path with non-ASCII letters, such as `meta->ранг`, throws a `LogicException`. Select it
+with an ASCII alias and order by that, as [Known limits](known-limits.md) shows.
 
 A JSON path compares types strictly, so `where('meta->rank', '5')` does not find the number `5`. A
 [partial update](https://manual.manticoresearch.com/Data_creation_and_modification/Updating_documents/UPDATE)

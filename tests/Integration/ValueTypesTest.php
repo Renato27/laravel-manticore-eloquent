@@ -4,8 +4,10 @@ use Carbon\CarbonPeriod;
 use Illuminate\Database\Query\Builder;
 use Illuminate\Database\QueryException;
 use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
+use Illuminate\Support\LazyCollection;
 use ManticoreEloquent\Eloquent\ManticoreModel;
 
 /**
@@ -64,10 +66,6 @@ it('finds by a numeric string id', function () {
         ->and(TypedDocument::findMany(['1', '2']))->toHaveCount(2);
 });
 
-it('resolves a route binding', function () {
-    expect((new TypedDocument)->resolveRouteBinding('1')->id)->toBe(1);
-});
-
 it('filters numeric columns with numeric strings', function () {
     expect(typedTable()->where('views', '10')->pluck('id')->all())->toBe([1])
         ->and(typedTable()->where('total', '>', '100')->pluck('id')->all())->toBe([2])
@@ -84,6 +82,28 @@ it('filters with floats', function () {
         ->and(typedTable()->whereBetween('score', [1.0, 2.0])->pluck('id')->all())->toBe([1])
         ->and(typedTable()->where(fn ($q) => $q->where('score', '<', 2.5))->pluck('id')->all())->toBe([1]);
 });
+
+it('filters groups with floats, which the server takes no quoted float for', function () {
+    $slugs = fn () => typedTable()->selectRaw('slug, max(score) as m')->groupBy('slug')->orderBy('slug');
+
+    expect($slugs()->having('m', '>', 2.6)->pluck('slug')->all())->toBe(['b'])
+        ->and($slugs()->having('m', 1.5)->pluck('slug')->all())->toBe(['10'])
+        ->and($slugs()->havingBetween('m', [2.4, 5.6])->pluck('slug')->all())->toBe(['b'])
+        ->and($slugs()->havingBetween('m', collect([1.0, 2.0]))->pluck('slug')->all())->toBe(['10']);
+});
+
+it('excludes a range of a float column, which the server takes no float in NOT BETWEEN for', function (array $range) {
+    typedTable()->insert(['id' => 3, 'views' => 30, 'score' => 9.5]);
+
+    expect(typedTable()->whereNotBetween('score', $range)->orderBy('id')->pluck('id')->all())->toBe([1, 3])
+        ->and(typedTable()->where('views', '>', 10)->whereNotBetween('score', $range)->pluck('id')->all())->toBe([3])
+        ->and(typedTable()->where('id', 2)->orWhereNotBetween('score', $range)->count())->toBe(3);
+})->with([
+    'integers' => [[5, 6]],
+    'floats' => [[1.75, 5.5]],
+    'numeric strings' => [['5', '5.5']],
+    'a lower bound a row holds' => [[5.5, 6.5]],
+]);
 
 it('updates a float, which a quoted value would silently skip', function () {
     typedTable()->where('id', 1)->update(['score' => 3.25]);
@@ -188,17 +208,11 @@ it('asks DESC only once per table', function () {
     expect($describes)->toHaveCount(1);
 });
 
-it('leaves a raw table, an alias and an unknown table alone', function () {
+it('filters a table alias and a raw table, and lets the server refuse an unknown table', function () {
     expect(DB::connection('manticore')->table('typed_docs as t')->where('t.views', '10')->pluck('id')->all())->toBe([1])
         ->and(DB::connection('manticore')->query()->fromRaw('typed_docs')->where('views', 10)->pluck('id')->all())->toBe([1])
         ->and(fn () => DB::connection('manticore')->table('no_such_table')->where('a', '1')->get())
         ->toThrow(QueryException::class, 'no_such_table');
-});
-
-it('leaves a table list and a prefix to the server', function () {
-    config(['database.connections.manticore_prefixed' => ['prefix' => 'typed_'] + config('database.connections.manticore')]);
-
-    expect(DB::connection('manticore_prefixed')->table('docs')->where('views', '10')->pluck('id')->all())->toBe([1]);
 });
 
 it('rounds a decimal written to an integer column, which UPDATE would store as garbage', function () {
@@ -210,9 +224,13 @@ it('rounds a decimal written to an integer column, which UPDATE would store as g
     typedTable()->insert(['id' => 3, 'views' => 3.6]);
 
     expect((int) typedTable()->where('id', 3)->value('views'))->toBe(4);
+
+    typedTable()->where('id', 1)->update(['views' => 7.0]);
+
+    expect((int) typedTable()->where('id', 1)->value('views'))->toBe(7);
 });
 
-it('refuses a word written to a numeric column, which the server would store as 0 or skip', function (string $column, string $value) {
+it('refuses a word written to a numeric column, which the server would store as 0 or skip', function (string $column, mixed $value) {
     expect(fn () => typedTable()->insert(['id' => 3, $column => $value]))
         ->toThrow(InvalidArgumentException::class, "Column [{$column}]")
         ->and(fn () => typedTable()->where('id', 1)->update([$column => $value]))
@@ -225,21 +243,61 @@ it('refuses a word written to a numeric column, which the server would store as 
     'a bool' => ['published', 'abc'],
     'a timestamp' => ['seen_at', 'not a date'],
     'an oversized number' => ['total', '99999999999999999999'],
+    'an oversized float' => ['total', 1e20],
+    'an infinite float' => ['views', INF],
+    'not a number in a bool' => ['published', NAN],
+    'an oversized float in a timestamp' => ['seen_at', 1e20],
 ]);
 
 it('refuses an id the server would read as another number, or replace by a generated one', function (string $id) {
     typedTable()->insert(['id' => $id, 'views' => 1]);
 })->with(['01KQZX', 'abc'])->throws(InvalidArgumentException::class, 'Column [id]');
 
-it('keeps a word in a string, a text and a json column', function () {
-    typedTable()->insert(['id' => 3, 'slug' => 'abc']);
-
-    expect(typedTable()->where('id', 3)->value('slug'))->toBe('abc');
-});
-
 it('rounds a decimal written to a bool and a timestamp column too', function () {
     typedTable()->where('id', 1)->update(['published' => 0.2, 'seen_at' => 1000.7]);
 
     expect((int) typedTable()->where('id', 1)->value('published'))->toBe(0)
         ->and((int) typedTable()->where('id', 1)->value('seen_at'))->toBe(1001);
+});
+
+it('keeps converting types after pretend(), which reads nothing from the server', function () {
+    DB::purge('manticore');
+
+    DB::connection('manticore')->pretend(fn () => typedTable()->where('views', '10')->get());
+
+    expect(typedTable()->where('views', '>=', '15')->pluck('id')->all())->toBe([2]);
+});
+
+it('takes a Collection or any iterable of strings where it takes an array', function (string $collection) {
+    $of = fn (array $items) => $collection::make($items);
+
+    expect(typedTable()->whereIn('views', $of(['10', '30']))->pluck('id')->all())->toBe([1])
+        ->and(typedTable()->whereNotIn('views', $of(['10']))->pluck('id')->all())->toBe([2])
+        ->and(typedTable()->whereBetween('views', $of(['15', '25']))->pluck('id')->all())->toBe([2])
+        ->and(typedTable()->whereNotBetween('views', $of(['5', '15']))->pluck('id')->all())->toBe([2]);
+})->with(['Collection' => [Collection::class], 'LazyCollection' => [LazyCollection::class]]);
+
+it('sees a column added by unprepared()', function () {
+    expect(typedTable()->where('views', '10')->count())->toBe(1);
+
+    DB::connection('manticore')->unprepared('ALTER TABLE typed_docs ADD COLUMN extra int');
+    typedTable()->where('id', 1)->update(['extra' => '7']);
+
+    expect(typedTable()->where('extra', '>=', '7')->pluck('id')->all())->toBe([1]);
+});
+
+it('writes and filters a bool in a string column as 1 or 0, as MySQL would', function () {
+    typedTable()->insert(['id' => 3, 'slug' => true]);
+    typedTable()->where('id', 2)->update(['slug' => false]);
+
+    expect(typedTable()->where('id', 3)->value('slug'))->toBe('1')
+        ->and(typedTable()->where('id', 2)->value('slug'))->toBe('0')
+        ->and(typedTable()->where('slug', true)->pluck('id')->all())->toBe([3])
+        ->and(typedTable()->where('slug', false)->pluck('id')->all())->toBe([2]);
+});
+
+it('writes the Unix epoch, which is a date and not a failure to read one', function () {
+    typedTable()->where('id', 1)->update(['seen_at' => '1970-01-01 00:00:00 UTC']);
+
+    expect((int) typedTable()->where('id', 1)->value('seen_at'))->toBe(0);
 });

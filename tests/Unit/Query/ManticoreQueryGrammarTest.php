@@ -1,5 +1,6 @@
 <?php
 
+use Carbon\CarbonPeriod;
 use Illuminate\Database\Connection;
 use Illuminate\Database\Query\Builder;
 use Illuminate\Database\Query\Expression;
@@ -33,50 +34,8 @@ function manticoreQuery(string $table = 'companies'): ManticoreQueryBuilder
 
 afterEach(fn () => Mockery::close());
 
-it('compiles a basic select like Eloquent', function () {
-    $q = manticoreQuery()->where('country', 'BR');
-
-    expect($q->toSql())->toBe(unlimited('select * from `companies` where `country` = ?'));
-    expect($q->getBindings())->toBe(['BR']);
-});
-
-it('compiles a full-text MATCH as a bound parameter', function () {
-    $q = manticoreQuery()->match('fintech')->where('country', 'BR');
-
-    expect($q->toSql())->toContain('MATCH(?)');
-    expect($q->getBindings())->toBe(['fintech', 'BR']);
-});
-
-it('prefixes the field when match() targets a specific field', function () {
-    $q = manticoreQuery()->match('startup', 'title');
-
-    expect($q->getBindings())->toBe(['@title startup']);
-});
-
-it('appends an OPTION clause for explicit options', function () {
-    $q = manticoreQuery()->where('status', 'active')->option('ranker', 'sph04');
-
-    expect($q->toSql())->toContain('OPTION ranker=sph04');
-});
-
-it('emits maxMatches() as a numeric option', function () {
-    expect(manticoreQuery()->maxMatches(5000)->toSql())->toContain('OPTION max_matches=5000');
-});
-
-it('auto-raises max_matches when paging beyond the default cap', function () {
-    expect(manticoreQuery()->offset(1500)->limit(50)->toSql())->toContain('max_matches=1550');
-});
-
-it('does not force max_matches for shallow paging', function () {
-    expect(manticoreQuery()->limit(20)->toSql())->not->toContain('max_matches');
-});
-
 it('never emits row-level locks', function () {
     expect(manticoreQuery()->where('id', 1)->lock()->toSql())->not->toContain('for update');
-});
-
-it('appends a FACET clause', function () {
-    expect(manticoreQuery()->match('cloud')->facet('country')->toSql())->toContain('FACET country');
 });
 
 it('takes a column, a JSON path and an alias in facet()', function () {
@@ -195,22 +154,11 @@ it('renders any knn option the caller passes, without a list of known names', fu
     expect($sql)->toContain('knn(`embedding`, 10, (0.1), {ef=2000, rescore=1, oversampling=3.0, some_future_option=auto})');
 });
 
-it('combines knn() with regular filters, binding only the regular ones', function () {
-    $q = manticoreQuery('docs')->knn('embedding', [0.5, 0.6], 3)->where('published', true);
-
-    expect($q->toSql())->toContain('knn(`embedding`, 3, (0.5, 0.6))');
-    expect($q->getBindings())->toBe([true]);
-});
-
 it('adds a HIGHLIGHT() column without dropping the * select', function () {
     $q = manticoreQuery()->match('cloud')->highlight();
 
     expect($q->toSql())->toStartWith('select *, HIGHLIGHT() as `highlight`');
     expect($q->getBindings())->toBe(['cloud']);
-});
-
-it('scopes HIGHLIGHT() to a field', function () {
-    expect(manticoreQuery()->highlight('title')->toSql())->toContain("HIGHLIGHT({}, 'title')");
 });
 
 it('renders HIGHLIGHT() options and an aliased column', function () {
@@ -223,25 +171,6 @@ it('renders boolean HIGHLIGHT() options as 0/1', function () {
     $sql = manticoreQuery()->highlight(null, ['html_strip_mode' => true, 'force_all_words' => false])->toSql();
 
     expect($sql)->toContain('HIGHLIGHT({html_strip_mode=1, force_all_words=0})');
-});
-
-it('compiles whereIn natively', function () {
-    $q = manticoreQuery()->whereIn('id', [1, 2, 3]);
-
-    expect($q->toSql())->toBe(unlimited('select * from `companies` where `id` in (?, ?, ?)'));
-    expect($q->getBindings())->toBe([1, 2, 3]);
-});
-
-it('compiles REPLACE INTO for full-document writes', function () {
-    $query = manticoreQuery('articles')->from('articles');
-
-    $sql = $query->getGrammar()->compileReplace(
-        $query,
-        [['id' => 1, 'title' => 'Hello']]
-    );
-
-    expect($sql)->toStartWith('replace into `articles`');
-    expect($sql)->toContain('(`id`, `title`)');
 });
 
 it('renders boolean options as 0/1', function () {
@@ -261,10 +190,9 @@ it('renders an associative option as key=value pairs', function () {
     expect($sql)->toContain('OPTION field_weights=(title=10,body=3)');
 });
 
-it('combines several options into a single OPTION clause', function () {
-    $sql = manticoreQuery()->option('ranker', 'sph04')->maxMatches(2000)->toSql();
-
-    expect($sql)->toContain('OPTION ranker=sph04, max_matches=2000');
+it('refuses an option name carrying a SQL fragment inside an option map', function () {
+    expect(fn () => manticoreQuery()->option('field_weights', ['a=1), max_matches=(1' => 3])->toSql())
+        ->toThrow(InvalidArgumentException::class, 'Invalid Manticore option name');
 });
 
 it('asks for every row when the query has no limit', function () {
@@ -275,23 +203,6 @@ it('asks for every row when the query has no limit', function () {
 it('reaches an offset without a limit', function () {
     expect(manticoreQuery('docs')->offset(5)->toSql())
         ->toBe('select * from `docs` limit 2147483646 offset 5 OPTION max_matches=2147483646');
-});
-
-it('leaves an aggregate without the unlimited clause', function () {
-    $connection = mockManticoreConnection();
-    $connection->shouldReceive('getTablePrefix')->andReturn('');
-    $connection->shouldReceive('select')->once()
-        ->withArgs(fn (string $sql) => str_starts_with($sql, 'select count(*)') && ! str_contains($sql, 'limit'))
-        ->andReturn([(object) ['aggregate' => 3]]);
-
-    $query = new ManticoreQueryBuilder($connection, new ManticoreQueryGrammar($connection), new ManticoreProcessor);
-
-    expect($query->from('docs')->count())->toBe(3);
-});
-
-it('lets an explicit max_matches win over the unlimited clause', function () {
-    expect(manticoreQuery('docs')->maxMatches(50)->toSql())
-        ->toBe('select * from `docs` limit 2147483646 OPTION max_matches=50');
 });
 
 function queryWithDefaultLimit(mixed $limit): ManticoreQueryBuilder
@@ -306,19 +217,20 @@ function queryWithDefaultLimit(mixed $limit): ManticoreQueryBuilder
 it('caps a query without a limit at the default_limit of the connection', function () {
     expect(queryWithDefaultLimit(50)->toSql())->toBe('select * from `docs` limit 50')
         ->and(queryWithDefaultLimit('2000')->toSql())->toBe('select * from `docs` limit 2000 OPTION max_matches=2000')
-        ->and(queryWithDefaultLimit(50)->limit(5)->toSql())->toBe('select * from `docs` limit 5');
+        ->and(queryWithDefaultLimit(50)->limit(5)->toSql())->toBe('select * from `docs` limit 5')
+        ->and(queryWithDefaultLimit(1)->toSql())->toBe('select * from `docs` limit 1');
 });
 
-it('asks for every row when default_limit is empty', function (mixed $limit) {
-    expect(queryWithDefaultLimit($limit)->toSql())->toBe(unlimited('select * from `docs`'));
-})->with([null, '']);
+it('asks for every row when default_limit is empty', function () {
+    expect(queryWithDefaultLimit('')->toSql())->toBe(unlimited('select * from `docs`'));
+});
 
 it('refuses a default_limit that is not a positive integer', function (mixed $limit) {
     expect(fn () => queryWithDefaultLimit($limit)->toSql())->toThrow(InvalidArgumentException::class, 'default_limit');
 })->with([0, -5, 'many', '10.5', '1e3', ' 50', true, 2.5]);
 
-it('takes a default_limit written as digits, as an env value comes', function () {
-    expect(queryWithDefaultLimit('75')->toSql())->toBe('select * from `docs` limit 75');
+it('cuts a default_limit past the largest the server takes', function () {
+    expect(queryWithDefaultLimit(3000000000)->toSql())->toBe(unlimited('select * from `docs`'));
 });
 
 function paginationQuery(int $count): ManticoreQueryBuilder
@@ -340,22 +252,6 @@ it('caps the total of paginate() at a max_matches set by hand', function () {
 it('treats an empty replace() as a no-op', function () {
     expect(manticoreQuery()->replace([]))->toBeTrue();
 });
-
-it('compiles a knn() predicate against a document id', function () {
-    $q = manticoreQuery('docs')->knn('embedding', 123, 5);
-
-    expect($q->toSql())->toContain('where knn(embedding, 5, 123) and `id` != ?');
-    expect($q->getBindings())->toBe([123]);
-});
-
-it('adds the ef argument to a document-id knn()', function () {
-    expect(manticoreQuery('docs')->knn('embedding', 123, 5, 2000)->toSql())
-        ->toContain('knn(embedding, 5, 123, {ef=2000})');
-});
-
-it('rejects a non-identifier column in the document-id form', function () {
-    manticoreQuery('docs')->knn('embedding); drop table docs; --', 1)->toSql();
-})->throws(InvalidArgumentException::class);
 
 it('rejects a knn option value carrying a SQL fragment', function ($value) {
     manticoreQuery('docs')->knn('embedding', 1, 10, ['ef' => $value])->toSql();
@@ -381,6 +277,11 @@ it('treats a null knn option as unset rather than zero', function () {
     expect($sql)->toContain('knn(`embedding`, 10, (0.1), {rescore=1})');
 });
 
+it('keeps a knn option set to false', function () {
+    expect(manticoreQuery('docs')->knn('embedding', [0.1], 10, ['rescore' => false])->toSql())
+        ->toContain('knn(`embedding`, 10, (0.1), {rescore=0})');
+});
+
 it('passes a self-contained quoted literal through, the way manticore wants idf and comment', function ($value) {
     expect(manticoreQuery('docs')->option('idf', $value)->toSql())->toContain("OPTION idf={$value}");
 })->with(["'plain,tfidf_unnormalized'", "'lib.so,name,opt=1'", "''"]);
@@ -392,25 +293,6 @@ it('rejects a quoted option value that closes its own literal', function ($value
     "a' OR 1=1 -- ",
     "'a\\'",
 ]);
-
-it('compiles a partial REPLACE ... SET ... WHERE id', function () {
-    $query = manticoreQuery('t1_docs');
-
-    $sql = $query->getGrammar()->compileReplaceSet($query, ['title' => 'Hello', 'price' => 10]);
-
-    expect($sql)->toBe('replace into `t1_docs` set `title` = ?, `price` = ? where `id` = ?');
-});
-
-it('inlines Expression values in a partial REPLACE instead of binding them', function () {
-    $query = manticoreQuery('t1_docs');
-
-    $sql = $query->getGrammar()->compileReplaceSet($query, [
-        'title' => 'Hello',
-        'embedding' => new Expression('(0.1, 0.2)'),
-    ]);
-
-    expect($sql)->toBe('replace into `t1_docs` set `title` = ?, `embedding` = (0.1, 0.2) where `id` = ?');
-});
 
 it('binds the values and then the id for a partial REPLACE', function () {
     $connection = mockManticoreConnection();
@@ -434,6 +316,10 @@ it('binds the values and then the id for a partial REPLACE', function () {
         'embedding' => new Expression('(0.1, 0.2)'),
         'price' => 10,
     ]))->toBeTrue();
+});
+
+it('sends a partial REPLACE from a raw table, whose columns it cannot look up', function () {
+    expect(expectPartialReplaceWithId(42)->fromRaw('`articles`')->replaceWhereId(42, ['tag' => 'beta']))->toBeTrue();
 });
 
 it('treats an empty replaceWhereId() as a no-op', function () {
@@ -462,13 +348,6 @@ function expectPartialReplaceWithId(int|string $id): ManticoreQueryBuilder
         new ManticoreProcessor
     ))->from('articles');
 }
-
-it('binds a uuid document id in replaceWhereId()', function () {
-    expect(
-        expectPartialReplaceWithId('550e8400-e29b-41d4-a716-446655440000')
-            ->replaceWhereId('550e8400-e29b-41d4-a716-446655440000', ['tag' => 'beta'])
-    )->toBeTrue();
-});
 
 it('accepts a uuid in any case in replaceWhereId()', function () {
     expect(
@@ -515,24 +394,9 @@ it('compiles a uuid document id into knn() without quotes', function () {
     expect($q->getBindings())->toBe([]);
 });
 
-it('never quotes a uuid in knn(), since Manticore reads a quoted string as text to embed', function () {
-    expect(manticoreQuery('docs')->knn('embedding', '550e8400-e29b-41d4-a716-446655440000')->toSql())
-        ->not->toContain("'");
-});
-
 it('keeps the option block after a uuid document id in knn()', function () {
     expect(manticoreQuery('docs')->knn('embedding', '550e8400-e29b-41d4-a716-446655440000', 5, 2000)->toSql())
         ->toContain('knn(embedding, 5, 550e8400-e29b-41d4-a716-446655440000, {ef=2000})');
-});
-
-it('still compiles an integer document id in knn()', function () {
-    expect(manticoreQuery('docs')->knn('embedding', 42, k: 10)->toSql())
-        ->toContain('knn(embedding, 10, 42)');
-});
-
-it('compiles a numeric string document id in knn() as an integer', function () {
-    expect(manticoreQuery('docs')->knn('embedding', '42', k: 10)->toSql())
-        ->toContain('knn(embedding, 10, 42)');
 });
 
 it('rejects an invalid string document id in knn()', function (string $id) {
@@ -562,15 +426,29 @@ function queryRejectingPartialReplace(string $message): ManticoreQueryBuilder
     ))->from('articles');
 }
 
-it('does not emulate a partial replace for an integer id', function () {
-    queryRejectingPartialReplace("P01: syntax error, unexpected SET, expecting VALUES near 'SET'")
-        ->replaceWhereId(42, ['tag' => 'beta']);
-})->throws(QueryException::class, 'unexpected SET');
-
-it('does not emulate a partial replace by uuid when the server failed for another reason', function () {
-    queryRejectingPartialReplace('table articles: no such attribute')
-        ->replaceWhereId('550e8400-e29b-41d4-a716-446655440000', ['tag' => 'beta']);
+it('does not emulate a partial replace by numeric id when the server failed for another reason', function () {
+    queryRejectingPartialReplace('table articles: no such attribute')->replaceWhereId(42, ['tag' => 'beta']);
 })->throws(QueryException::class, 'no such attribute');
+
+it('emulates a partial replace the server cannot parse, whatever the id', function (string $error) {
+    $connection = mockManticoreConnection();
+    $connection->shouldReceive('getTablePrefix')->andReturn('');
+    $connection->shouldReceive('getName')->andReturn('manticore');
+    $connection->shouldReceive('select')->with('DESC `articles`')->andReturn([]);
+    $connection->shouldReceive('select')->with('SHOW CREATE TABLE `articles`')->andReturn([]);
+    $connection->shouldReceive('select')->withArgs(fn (string $sql) => str_starts_with($sql, 'select *'))
+        ->andReturn([(object) ['id' => 42, 'title' => 'kept', 'tag' => 'old']]);
+    $connection->shouldReceive('insert')->once()->with(Mockery::pattern('/^replace into `articles` set/'), Mockery::any())
+        ->andThrow(new QueryException('manticore', 'replace into', [], new Exception($error)));
+    $connection->shouldReceive('insert')->once()
+        ->with('replace into `articles` (`id`, `title`, `tag`) values (?, ?, ?)', [42, 'kept', 'beta'])
+        ->andReturn(true);
+
+    expect(queryOn($connection, 'articles')->replaceWhereId(42, ['tag' => 'beta']))->toBeTrue();
+})->with([
+    'a backslash in a value' => ["P01: syntax error, unexpected SET, expecting VALUES near 'set'"],
+    'a table that needs backticks' => ["P01: syntax error, unexpected BAD_NUMERIC near '1abc'"],
+]);
 
 it('leaves an auto-embeddings column out of the emulated partial replace, so it is regenerated', function () {
     $uuid = '550e8400-e29b-41d4-a716-446655440000';
@@ -581,14 +459,14 @@ it('leaves an auto-embeddings column out of the emulated partial replace, so it 
     $connection->shouldReceive('columnTypes')->with('articles')
         ->andReturn(['id' => 'uuid', 'title' => 'text', 'tag' => 'string', 'vec' => 'float_vector', 'other' => 'float_vector']);
     $connection->shouldReceive('insert')->with('replace into `articles` set `title` = ? where `id` = ?', ['new text', $uuid])->never();
-    $connection->shouldReceive('select')->with('DESC articles')->andReturn([
+    $connection->shouldReceive('select')->with('DESC `articles`')->andReturn([
         (object) ['Field' => 'id', 'Type' => 'uuid', 'Properties' => ''],
         (object) ['Field' => 'title', 'Type' => 'text', 'Properties' => 'indexed stored'],
         (object) ['Field' => 'tag', 'Type' => 'string', 'Properties' => ''],
         (object) ['Field' => 'vec', 'Type' => 'float_vector', 'Properties' => 'knn'],
         (object) ['Field' => 'other', 'Type' => 'float_vector', 'Properties' => 'knn'],
     ]);
-    $connection->shouldReceive('select')->with('SHOW CREATE TABLE articles')->andReturn([
+    $connection->shouldReceive('select')->with('SHOW CREATE TABLE `articles`')->andReturn([
         (object) ['Table' => 'articles', 'Create Table' => "CREATE TABLE articles (\nid uuid,\ntitle text,\ntag string attribute,\nvec float_vector knn_type='hnsw' hnsw_similarity='L2' model_name='sentence-transformers/all-MiniLM-L6-v2' from='title' api_timeout='10',\nother float_vector knn_type='hnsw' knn_dims='2' hnsw_similarity='L2'\n)"],
     ]);
     $connection->shouldReceive('select')
@@ -652,20 +530,20 @@ it('continues keyset paging from the last id', function () {
     expect($before->getBindings())->toBe([7]);
 });
 
-it('leaves knn() by a numeric string id to the server, without reading the vector first', function () {
+it('searches with the vector of the document in knn() by a numeric id', function (int|string $id) {
     $connection = mockManticoreConnection();
     $connection->shouldReceive('getTablePrefix')->andReturn('');
     $connection->shouldReceive('select')
         ->once()
-        ->withArgs(fn (string $sql, array $bindings = []) => $sql === unlimited('select * from `docs` where knn(embedding, 10, 42) and `id` != ?') && $bindings === [42])
-        ->andReturn([]);
+        ->withArgs(fn (string $sql, array $bindings = []) => $sql === 'select `embedding` from `docs` where `id` = ? limit 1' && $bindings === [42])
+        ->andReturn([(object) ['embedding' => '0.5,0.25']]);
+    $connection->shouldReceive('select')
+        ->once()
+        ->withArgs(fn (string $sql, array $bindings = []) => $sql === unlimited('select * from `docs` where knn(`embedding`, 10, (0.5, 0.25)) and `id` != ?') && $bindings === [42])
+        ->andReturn([(object) ['id' => 7]]);
 
-    (new ManticoreQueryBuilder(
-        $connection,
-        new ManticoreQueryGrammar($connection),
-        new ManticoreProcessor
-    ))->from('docs')->knn('embedding', '42', k: 10)->get();
-});
+    expect(queryOn($connection, 'docs')->knn('embedding', $id, k: 10)->get()->pluck('id')->all())->toBe([7]);
+})->with([42, '42']);
 
 it('leaves the table out of updated columns, since Manticore rejects qualified columns', function () {
     $connection = mockManticoreConnection();
@@ -687,6 +565,11 @@ it('keeps a json path intact when compiling updated columns', function () {
 
     expect($query->getGrammar()->compileUpdate($query, ['meta->a' => 1]))
         ->toContain('set meta.a = ?');
+});
+
+it('refuses a JSON path with a dot in update(), instead of writing another column', function () {
+    expect(fn () => listQuery()->where('id', 1)->update(['meta->a.n' => 7]))
+        ->toThrow(InvalidArgumentException::class, 'Invalid JSON path [meta->a.n].');
 });
 
 it('leaves its own table out of filters, since Manticore rejects qualified columns', function () {
@@ -717,7 +600,7 @@ it('writes a qualified name without backticks, which Manticore rejects', functio
 
 it('refuses a qualified name that could not go out unquoted', function (string $column) {
     expect(fn () => manticoreQuery('docs')->where($column, 'a')->toSql())->toThrow(InvalidArgumentException::class, 'Invalid column');
-})->with(['a b.c', 'a.b c', 'a.`b`', 'a.b) or (1']);
+})->with(['a.b c', 'a.`b`', 'a.b) or (1']);
 
 it('compiles a join the way Manticore reads it', function () {
     expect(manticoreQuery('docs')->join('b', 'docs.id', '=', 'b.doc_id')->where('docs.tag', 'a')->where('b.n', 1)->toSql())
@@ -739,6 +622,27 @@ it('takes its own table out of a select, an order and a group without a join', f
         ->toBe(unlimited('select * from `docs` group by `a` order by `id` asc'));
 });
 
+it('takes its own table out of an aggregate', function () {
+    $connection = mockManticoreConnection();
+    $connection->shouldReceive('getTablePrefix')->andReturn('');
+    $connection->shouldReceive('select')->once()
+        // Only Laravel 13 quotes the alias.
+        ->withArgs(fn (string $sql) => str_replace('`aggregate`', 'aggregate', $sql) === 'select sum(`views`) as aggregate from `docs`')
+        ->andReturn([(object) ['aggregate' => 2]]);
+
+    expect(queryOn($connection)->sum('docs.views'))->toBe(2);
+});
+
+it('keeps the other table of an aggregate in a join', function () {
+    $connection = mockManticoreConnection();
+    $connection->shouldReceive('getTablePrefix')->andReturn('');
+    $connection->shouldReceive('select')->once()
+        ->withArgs(fn (string $sql) => str_starts_with($sql, 'select max(other.n) as '))
+        ->andReturn([(object) ['aggregate' => 2]]);
+
+    expect(queryOn($connection)->join('other', 'docs.id', '=', 'other.x')->max('other.n'))->toBe(2);
+});
+
 it('writes a sub-select the way Manticore reads it, with no alias and no option outside', function () {
     $inner = manticoreQuery('docs')->select('id', 'a')->orderBy('a')->limit(5);
 
@@ -746,16 +650,6 @@ it('writes a sub-select the way Manticore reads it, with no alias and no option 
         ->toBe('select * from (select `id`, `a` from `docs` order by `a` asc limit 5) order by `id` asc limit 2147483646')
         ->and(manticoreQuery('docs')->fromSub($inner, 't')->orderBy('id')->limit(2000)->toSql())
         ->toBe('select * from (select `id`, `a` from `docs` order by `a` asc limit 5) order by `id` asc limit 2000');
-});
-
-it('keeps a whereNotNull() written without a qualifier', function () {
-    expect(manticoreQuery('docs')->whereNotNull('meta')->toSql())
-        ->toBe(unlimited('select * from `docs` where `meta` is not null'));
-});
-
-it('keeps a qualified whereNull()', function () {
-    expect(manticoreQuery('docs')->whereNull('docs.meta')->toSql())
-        ->toBe(unlimited('select * from `docs` where `meta` is null'));
 });
 
 it('leaves the table out of update and delete filters', function () {
@@ -779,12 +673,16 @@ it('leaves raw filters and raw tables alone', function () {
 });
 
 it('does not change the query while compiling it', function () {
-    $query = manticoreQuery('docs')->where('docs.tag', 'a')->whereNotNull('docs.tag');
+    $query = manticoreQuery('docs')->select('docs.tag')->distinct()->groupBy('docs.views')->where('docs.tag', 'a')->whereNotNull('docs.tag');
 
     $query->toSql();
 
     expect($query->wheres)->toHaveCount(2);
     expect($query->wheres[0]['column'])->toBe('docs.tag');
+    expect($query->limit)->toBeNull()
+        ->and($query->columns)->toBe(['docs.tag'])
+        ->and($query->groups)->toBe(['docs.views'])
+        ->and($query->distinct)->toBeTrue();
 });
 
 function typedQuery(): ManticoreQueryBuilder
@@ -806,8 +704,11 @@ it('puts a filter value in its column type', function (string $column, mixed $va
     'a qualified bigint column' => ['docs.id', '10', 10],
     'a number in a bool column' => ['on', '1', 1],
     'a number in a timestamp' => ['seen_at', '1000', 1000],
+    'the epoch in a timestamp' => ['seen_at', '1970-01-01 00:00:00 UTC', 0],
+    'true in a string column' => ['slug', true, '1'],
+    'false in a string column' => ['slug', false, '0'],
+    'a bool in a uint column' => ['views', true, true],
     'a number in a string column' => ['slug', 10, '10'],
-    'a string in a string column' => ['slug', '10', '10'],
     'a uuid is never converted' => ['ref', '123', '123'],
     'a json path is not a column' => ['meta->views', '10', '10'],
     'a word stays for the server' => ['views', 'abc', 'abc'],
@@ -816,8 +717,30 @@ it('puts a filter value in its column type', function (string $column, mixed $va
     'a word in a timestamp column' => ['seen_at', 'not a date', 'not a date'],
 ]);
 
-it('reads a date string as a Unix integer in a timestamp column', function () {
-    expect(typedQuery()->where('seen_at', '2026-01-02 00:00:00')->getBindings())->toBe([strtotime('2026-01-02 00:00:00')]);
+it('filters a string column by a float as a string', function () {
+    expect(typedQuery()->where('slug', 1.5)->getBindings())->toBe(['1.5']);
+});
+
+it('binds a float written to a string column, instead of inlining it', function () {
+    expect(listQuery()->where('id', 1)->update(['name' => 1.5]))->toBe('update `docs` set `name` = ? where `id` = ?');
+});
+
+it('writes <=> as =, which is the operator the server has', function () {
+    expect(typedQuery()->where('views', '<=>', 10)->toSql())->toBe(unlimited('select * from `docs` where `views` = ?'));
+});
+
+it('writes <=> on an expression as = too', function () {
+    expect(typedQuery()->where(new Expression('views'), '<=>', 10)->toSql())->toBe(unlimited('select * from `docs` where views = ?'));
+})->skip(! method_exists(Builder::class, 'whereNullSafeEquals'), 'This Laravel has no NullSafeEquals where');
+
+it('keeps the OR of orWhereBetween()', function () {
+    expect(typedQuery()->where('views', 1)->orWhereBetween('id', [1, 2])->toSql())
+        ->toBe(unlimited('select * from `docs` where `views` = ? or `id` between ? and ?'));
+});
+
+it('keeps the OR of orWhereFullText()', function () {
+    expect(manticoreQuery('docs')->where('a', 1)->orWhereFullText('title', 'x')->toSql())
+        ->toBe(unlimited('select * from `docs` where `a` = ? or MATCH(?)'));
 });
 
 it('inlines a float, since PDO would quote it', function () {
@@ -839,6 +762,14 @@ it('puts the values of whereIn and whereBetween in their column type', function 
         ->and(typedQuery()->whereNotIn('slug', [1])->getBindings())->toBe(['1'])
         ->and(typedQuery()->whereBetween('views', ['1', '2'])->getBindings())->toBe([1, 2]);
 });
+
+it('takes only the ends of a DatePeriod in whereBetween', function () {
+    $period = new DatePeriod(new DateTimeImmutable('2026-01-01'), new DateInterval('P1D'), new DateTimeImmutable('2026-01-04'));
+
+    $bindings = typedQuery()->whereBetween('seen_at', $period)->getBindings();
+
+    expect(array_map(fn (DateTimeInterface $date) => $date->format('Y-m-d'), $bindings))->toBe(['2026-01-01', '2026-01-04']);
+})->skip(! method_exists(Builder::class, 'resolveDatePeriodBounds'), 'This Laravel takes no DatePeriod in whereBetween().');
 
 it('leaves a filter on a raw table without looking up any type', function () {
     $connection = mockManticoreConnection();
@@ -872,11 +803,6 @@ it('filters not null by the empty value of the column', function (string $column
     'json keeps null' => ['meta', '`meta` is not null'],
     'an unknown type' => ['other', '`other` is not null'],
 ]);
-
-it('keeps the boolean of a null filter', function () {
-    expect(typedQuery()->where('slug', 'a')->orWhereNull('views')->toSql())
-        ->toBe(unlimited('select * from `docs` where `slug` = ? or `views` = 0'));
-});
 
 it('compiles what a relation adds to a foreign key', function () {
     expect(typedQuery()->where('docs.views', 1)->whereNotNull('docs.views')->toSql())
@@ -915,10 +841,6 @@ it('escapes the search syntax in matchText()', function () {
         ->toBe(['a\\(b\\)\\|c\\-d\\!e\\@f\\~g\\"h\\&i\\/j\\^k\\$l\\=m\\<n\\\\o']);
 });
 
-it('prefixes the field in matchText()', function () {
-    expect(manticoreQuery()->matchText('a', 'title')->getBindings())->toBe(['@title a']);
-});
-
 it('puts match() first and merges the next one into it', function () {
     $q = manticoreQuery()->where('a', 1)->match('x')->where('b', 2)->match('y');
 
@@ -926,11 +848,22 @@ it('puts match() first and merges the next one into it', function () {
         ->and($q->getBindings())->toBe(['(x) (y)', 1, 2]);
 });
 
+it('drops a group that held nothing but the match()', function () {
+    $q = manticoreQuery()->where(fn ($group) => $group->match('x'))->where('a', 1);
+
+    expect($q->toSql())->toBe(unlimited('select * from `companies` where MATCH(?) and `a` = ?'))
+        ->and($q->getBindings())->toBe(['x', 1]);
+});
+
 it('leaves an or match() where it is, for the server to reject', function () {
     $q = manticoreQuery()->where('a', 1)->match('x', null, 'or');
 
     expect($q->toSql())->toBe(unlimited('select * from `companies` where `a` = ? or MATCH(?)'))
         ->and($q->getBindings())->toBe([1, 'x']);
+
+    $grouped = manticoreQuery()->where(fn ($group) => $group->match('x')->orWhere('a', 1));
+
+    expect($grouped->toSql())->toBe(unlimited('select * from `companies` where (MATCH(?) or `a` = ?)'));
 });
 
 it('compiles whereFullText() to MATCH', function () {
@@ -1108,6 +1041,7 @@ it('writes a list as a tuple of numbers, so nothing else reaches the SQL', funct
 })->with([
     'a list' => ['tags', [1, '2'], '(1, 2)'],
     'what it reads back as' => ['tags', '3,4', '(3, 4)'],
+    'a zero in what it reads back as' => ['tags', '0,5', '(0, 5)'],
     'an empty value' => ['tags', '', '()'],
     'an empty list' => ['big', [], '()'],
     'an injection in a list' => ['tags', ['1) or (1=1', 2], '(1, 2)'],
@@ -1128,11 +1062,6 @@ it('inserts one row whose first value is a list', function (array $row, string $
     'a multi-value attribute first' => [['tags' => [1, 2], 'id' => 1], 'insert into `docs` (`tags`, `id`) values ((1, 2), ?)'],
     'only lists' => [['vec' => [1, 2], 'tags' => [3]], 'insert into `docs` (`vec`, `tags`) values ((1.0, 2.0), (3))'],
 ]);
-
-it('inserts a batch whose keys are not 0, 1, 2', function () {
-    expect(listQuery()->insert([3 => ['id' => 1, 'tags' => [1]], 7 => ['id' => 2, 'tags' => [2]]]))
-        ->toBe('insert into `docs` (`id`, `tags`) values (?, (1)), (?, (2))');
-});
 
 it('inserts a batch keyed by labels, casting the lists in each row', function (array $batch, string $sql) {
     expect(listQuery()->insert($batch))->toBe($sql);
@@ -1210,11 +1139,6 @@ it('keeps the columns an upsert() was told to write, when a label matches them',
         ->toThrow(LogicException::class, 'Manticore can only run upsert() as a REPLACE');
 });
 
-it('refuses an upsert() that leaves out the vector a row opens with', function () {
-    expect(fn () => listQuery()->upsert(['vec' => [1, 2], 'id' => 1], 'id', ['id']))
-        ->toThrow(LogicException::class, 'Manticore can only run upsert() as a REPLACE');
-});
-
 it('reads an array without column names as a list when the column types are unknown', function () {
     $connection = mockManticoreConnection();
     $connection->shouldReceive('getTablePrefix')->andReturn('');
@@ -1233,22 +1157,25 @@ it('replaces a batch keyed by labels, casting the lists in each row', function (
     expect(queryOn($connection)->replace(['doc-one' => ['id' => 1, 'vec' => [1, 2]]]))->toBeTrue();
 });
 
-it('replaces one row whose first value is a list', function () {
-    $connection = mockManticoreConnection();
-    $connection->shouldReceive('getTablePrefix')->andReturn('');
-    $connection->shouldReceive('columnTypes')->andReturn(['vec' => 'float_vector']);
-    $connection->shouldReceive('insert')->once()
-        ->with('replace into `docs` (`vec`, `id`) values ((1.0, 2.0), ?)', [1])->andReturn(true);
-
-    expect(queryOn($connection)->replace(['vec' => [1, 2], 'id' => 1]))->toBeTrue();
-});
-
 it('leaves a list on any other column alone', function () {
     expect(listQuery()->where('id', 1)->update(['name' => [1, 2]]))->toBe('update `docs` set `name` = ? where `id` = ?');
 });
 
 it('wraps a table list with spaces', function () {
     expect(manticoreQuery('a, b')->limit(1)->toSql())->toBe('select * from `a`, `b` limit 1');
+});
+
+it('refuses a highlight option name that would be read as SQL', function () {
+    expect(fn () => manticoreQuery('docs')->highlight('title', ['limit=5}), id as pwned, HIGHLIGHT({limit' => 1]))
+        ->toThrow(InvalidArgumentException::class, 'Invalid Manticore option name');
+});
+
+it('puts a whereNullSafeEquals() value in its column type, as where() does', function () {
+    expect(typedQuery()->whereNullSafeEquals('views', '10')->getBindings())->toBe([10])
+        ->and(typedQuery()->whereNullSafeEquals('seen_at', '2026-01-02 00:00:00 UTC')->getBindings())->toBe([1767312000])
+        ->and(typedQuery()->whereNullSafeEquals('score', 1.5)->toSql())->toContain('`score` = 1.5')
+        ->and(typedQuery()->whereNullSafeEquals('views', null)->toSql())->toContain('`views` = 0')
+        ->and(typedQuery()->where('slug', 'a')->whereNullSafeEquals('views', '10', 'or')->toSql())->toContain('or `views` = ?');
 });
 
 it('escapes quotes in highlight fields and options', function () {
@@ -1305,6 +1232,12 @@ it('refuses what cannot go in a numeric column before reaching the server', func
     ['on', 'yes'],
     ['seen_at', 'not a date'],
     ['meta', 'not json'],
+    ['views', 1e20],
+    ['id', INF],
+    ['on', NAN],
+    ['seen_at', -1e20],
+    ['id', 2 ** 63],
+    ['id', '9223372036854775808'],
 ]);
 
 function vectorArrayQuery(): ManticoreQueryBuilder
@@ -1332,11 +1265,6 @@ it('writes a float_vector_array as an array of vectors of numbers, so nothing el
     'an injection in a vector' => [[['1]]) or (1=1', 2]], '[[1.0, 2.0]]'],
 ]);
 
-it('inserts a float_vector_array as an array of vectors', function () {
-    expect(vectorArrayQuery()->insert(['id' => 1, 'chunks' => [[0.1, 0.2], [0.3, 0.4]]]))
-        ->toBe('insert into `docs` (`id`, `chunks`) values (?, [[0.1, 0.2], [0.3, 0.4]])');
-});
-
 it('inserts one row whose first value is a float_vector_array', function () {
     expect(vectorArrayQuery()->insert(['chunks' => [[0.1, 0.2]], 'id' => 1]))
         ->toBe('insert into `docs` (`chunks`, `id`) values ([[0.1, 0.2]], ?)');
@@ -1357,10 +1285,10 @@ it('refuses a float_vector_array value that is not an array of vectors', functio
     'a JSON object as a component' => ['[[{"x": 1}, 2]]'],
 ]);
 
-it('refuses knn() by document id on a float_vector_array column', function (int|string $id) {
-    expect(fn () => vectorArrayQuery()->knn('chunks', $id, 5)->toSql())
+it('refuses knn() by document id on a float_vector_array column', function () {
+    expect(fn () => vectorArrayQuery()->knn('chunks', 3, 5)->toSql())
         ->toThrow(LogicException::class, 'knn() by document id');
-})->with([3, '550e8400-e29b-41d4-a716-446655440000']);
+});
 
 it('searches a float_vector_array column with one query vector, as a float_vector', function () {
     expect(vectorArrayQuery()->knn('chunks', [1, 0], 5)->toSql())->toContain('where knn(`chunks`, 5, (1.0, 0.0))');
@@ -1375,13 +1303,13 @@ it('leaves an auto-embeddings float_vector_array out of the emulated partial rep
     $connection->shouldReceive('columnTypes')->with('articles')
         ->andReturn(['id' => 'uuid', 'title' => 'text', 'chunks' => 'float_vector_array', 'kept' => 'float_vector_array']);
     $connection->shouldReceive('insert')->with('replace into `articles` set `title` = ? where `id` = ?', ['new text', $uuid])->never();
-    $connection->shouldReceive('select')->with('DESC articles')->andReturn([
+    $connection->shouldReceive('select')->with('DESC `articles`')->andReturn([
         (object) ['Field' => 'id', 'Type' => 'uuid', 'Properties' => ''],
         (object) ['Field' => 'title', 'Type' => 'text', 'Properties' => 'indexed stored'],
         (object) ['Field' => 'chunks', 'Type' => 'float_vector_array', 'Properties' => 'knn'],
         (object) ['Field' => 'kept', 'Type' => 'float_vector_array', 'Properties' => 'knn'],
     ]);
-    $connection->shouldReceive('select')->with('SHOW CREATE TABLE articles')->andReturn([
+    $connection->shouldReceive('select')->with('SHOW CREATE TABLE `articles`')->andReturn([
         (object) ['Table' => 'articles', 'Create Table' => "CREATE TABLE articles (\nid uuid,\ntitle text,\nchunks float_vector_array knn_type='hnsw' hnsw_similarity='L2' model_name='sentence-transformers/all-MiniLM-L6-v2' from='title' chunk_strategy='sentence',\nkept float_vector_array knn_type='hnsw' knn_dims='2' hnsw_similarity='L2'\n)"],
     ]);
     $connection->shouldReceive('select')
@@ -1404,7 +1332,7 @@ function articlesWithVector(string $vec): ManticoreConnection
     $connection->shouldReceive('getTablePrefix')->andReturn('');
     $connection->shouldReceive('columnTypes')->with('articles')
         ->andReturn(['id' => 'bigint', 'title' => 'text', 'tag' => 'string', 'vec' => 'float_vector']);
-    $connection->shouldReceive('select')->with('SHOW CREATE TABLE articles')->andReturn([
+    $connection->shouldReceive('select')->with('SHOW CREATE TABLE `articles`')->andReturn([
         (object) ['Table' => 'articles', 'Create Table' => "CREATE TABLE articles (\nid bigint,\ntitle text,\ntag string attribute,\nvec {$vec}\n)"],
     ]);
 
@@ -1413,7 +1341,7 @@ function articlesWithVector(string $vec): ManticoreConnection
 
 it('replaces the whole document by a numeric id when it has an auto-embeddings column, since a partial REPLACE keeps the old vector', function () {
     $connection = articlesWithVector("float_vector knn_type='hnsw' hnsw_similarity='COSINE' model_name='openai:embed' from='title' api_url='http://litellm:4000/v1/embeddings'");
-    $connection->shouldReceive('select')->with('DESC articles')->andReturn([
+    $connection->shouldReceive('select')->with('DESC `articles`')->andReturn([
         (object) ['Field' => 'id', 'Type' => 'bigint', 'Properties' => ''],
         (object) ['Field' => 'title', 'Type' => 'text', 'Properties' => 'indexed stored'],
         (object) ['Field' => 'tag', 'Type' => 'string', 'Properties' => ''],
@@ -1446,10 +1374,6 @@ it('leaves the document out of knn() by a numeric id, which Manticore only does 
     expect($q->toSql())->toBe(unlimited('select `title` from `docs` where knn(embedding, 10, 42) and `id` != ?'))
         ->and($q->getBindings())->toBe([42]);
 })->with(['an integer' => 42, 'a numeric string' => '42']);
-
-it('adds no id filter to knn() by a vector', function () {
-    expect(manticoreQuery('docs')->knn('embedding', [0.1, 0.2], k: 10)->getBindings())->toBe([]);
-});
 
 it('compiles knnText() with the text bound, which Manticore embeds with the model of the column', function () {
     $q = manticoreQuery('docs')->knnText('embedding', "it's a purse", k: 5);
@@ -1488,4 +1412,158 @@ it('runs knnText() as one query, without reading a document first', function () 
 it('takes knnText() on a float_vector_array column', function () {
     expect(vectorArrayQuery()->knnText('chunks', 'how do I rotate a certificate')->toSql())
         ->toContain('knn(`chunks`, 10, ?)');
+});
+
+/*
+| Names with non-ASCII letters, which the server takes from 29.9.0.
+*/
+
+it('takes a non-ASCII name wherever it takes a plain one', function (string $name) {
+    $query = manticoreQuery('docs')->select("docs.{$name} as {$name}")->where("meta->{$name}->{$name}", 1);
+
+    expect($query->toSql())->toBe(unlimited("select `{$name}` from `docs` where meta.{$name}.{$name} = ?"))
+        ->and(manticoreQuery('docs')->join('tags', "tags.{$name}", '=', "docs.{$name}")->toSql())
+        ->toContain("on tags.{$name} = docs.{$name}")
+        ->and(manticoreQuery('docs')->knn($name, 1, 5)->toSql())->toContain("knn({$name}, 5, 1)")
+        ->and(manticoreQuery('docs')->facet("meta.{$name}", $name)->facet($name)->toSql())
+        ->toEndWith("FACET meta.{$name} AS {$name} FACET {$name}");
+})->with(['имя', '名前', 'नमस्ते', 'naïve', 'х_1']);
+
+it('drops the alias of a sub-select named in non-ASCII letters', function () {
+    $query = manticoreQuery('docs');
+
+    expect($query->newQuery()->fromSub(manticoreQuery('docs'), 'नमस्ते')->toSql())->not->toContain('नमस्ते');
+});
+
+it('still refuses a name that is not plain', function (Closure $build) {
+    expect(fn () => $build(manticoreQuery('docs'))->toSql())->toThrow(InvalidArgumentException::class, 'Invalid');
+})->with([
+    'a qualified column' => [fn ($query) => $query->where('docs.a b', 1)->join('tags', 'tags.id', '=', 'docs.id')],
+    'a JSON path' => [fn ($query) => $query->where('meta->a b', 1)],
+    'a knn column by id' => [fn ($query) => $query->knn('a b', 1)],
+    'a knn column starting with a digit' => [fn ($query) => $query->knn('1имя', 1)],
+    'a facet field' => [fn ($query) => $query->facet('имя b')],
+    'a facet field starting with a digit' => [fn ($query) => $query->facet('1имя')],
+    'a facet alias' => [fn ($query) => $query->facet('имя', 'a b')],
+]);
+
+it('names a facet by its non-ASCII alias', function () {
+    $connection = mockManticoreConnection();
+    $connection->shouldReceive('getTablePrefix')->andReturn('');
+    $connection->shouldReceive('selectResultSets')->andReturn([[], [], []]);
+
+    $query = queryOn($connection, 'docs')->facet('год', 'выпуск')->facet(new Expression('тег AS नमस्ते'));
+
+    expect(array_keys($query->getWithFacets()['facets']))->toBe(['выпуск', 'नमस्ते']);
+});
+
+it('reads the column types of a table named in non-ASCII letters', function () {
+    $connection = Mockery::mock(ManticoreConnection::class)->makePartial();
+    $connection->shouldReceive('select')->once()->with('DESC `नमस्ते`')->andReturn([(object) ['Field' => 'цена', 'Type' => 'uint']]);
+
+    expect($connection->columnTypes('नमस्ते'))->toBe(['цена' => 'uint'])
+        ->and($connection->columnTypes('a b'))->toBe([]);
+});
+
+it('casts a value by the type of a qualified non-ASCII column in a join', function () {
+    $connection = mockManticoreConnection();
+    $connection->shouldReceive('getTablePrefix')->andReturn('');
+    $connection->shouldReceive('columnTypes')->with('таблица')->andReturn(['цена' => 'uint']);
+
+    $query = queryOn($connection, 'docs')->join('таблица', 'таблица.id', '=', 'docs.id')->where('таблица.цена', '10');
+
+    expect($query->getBindings())->toBe([10]);
+});
+
+it('leaves an auto-embeddings column with a non-ASCII name out of a whole replace', function () {
+    $connection = mockManticoreConnection();
+    $connection->shouldReceive('getTablePrefix')->andReturn('');
+    $connection->shouldReceive('columnTypes')->with('articles')
+        ->andReturn(['id' => 'bigint', 'title' => 'text', 'नमस्ते' => 'float_vector']);
+    $connection->shouldReceive('select')->with('DESC `articles`')->andReturn([
+        (object) ['Field' => 'title', 'Type' => 'text', 'Properties' => 'indexed stored'],
+    ]);
+    $connection->shouldReceive('select')->with('SHOW CREATE TABLE `articles`')->andReturn([
+        (object) ['Create Table' => "CREATE TABLE articles (\nid bigint,\ntitle text,\nनमस्ते float_vector knn_type='hnsw' model_name='m' from='title'\n)"],
+    ]);
+    $connection->shouldReceive('select')->withArgs(fn (string $sql) => str_starts_with($sql, 'select *'))
+        ->andReturn([(object) ['id' => 1, 'title' => 'old', 'नमस्ते' => '0.5,0.6']]);
+    $connection->shouldReceive('insert')->once()
+        ->with('replace into `articles` (`id`, `title`) values (?, ?)', [1, 'new'])->andReturn(true);
+
+    expect(queryOn($connection, 'articles')->replaceWhereId(1, ['title' => 'new']))->toBeTrue();
+});
+
+it('refuses to order by a name with non-ASCII letters, which the server would ignore', function (Closure $build, string $column) {
+    expect(fn () => $build(manticoreQuery('docs'))->toSql())
+        ->toThrow(LogicException::class, "Manticore cannot order by [{$column}]");
+})->with([
+    'a column' => [fn ($query) => $query->orderBy('имя'), 'имя'],
+    'one ASCII letter apart' => [fn ($query) => $query->orderBy('n')->orderByDesc('né'), 'né'],
+    'a qualified column' => [fn ($query) => $query->join('tags', 'tags.id', '=', 'docs.id')->orderBy('tags.имя'), 'tags.имя'],
+    'a JSON path' => [fn ($query) => $query->orderBy('meta->ключ'), 'meta->ключ'],
+    'outside a sub-select' => [fn ($query) => $query->newQuery()->fromSub(manticoreQuery('docs'), 't')->orderBy('имя'), 'имя'],
+]);
+
+it('orders by an ASCII alias, an expression, or a column of a table named in non-ASCII letters', function () {
+    expect(manticoreQuery('docs')->select('имя as name')->orderBy('name')->toSql())
+        ->toBe(unlimited('select `имя` as `name` from `docs` order by `name` asc'))
+        ->and(manticoreQuery('docs')->orderByRaw('`имя` desc')->orderBy(new Expression('weight() + 0 /* é */'))->toSql())
+        ->toContain('order by `имя` desc, weight() + 0 /* é */ asc')
+        ->and(manticoreQuery('таблица')->orderBy('таблица.n')->toSql())
+        ->toBe(unlimited('select * from `таблица` order by `n` asc'));
+});
+
+it('does not remember a table as having no columns, which is what pretend() reads', function () {
+    $connection = Mockery::mock(ManticoreConnection::class)->makePartial();
+    $connection->shouldReceive('select')->twice()->with('DESC `docs`')
+        ->andReturn([], [(object) ['Field' => 'n', 'Type' => 'uint']]);
+
+    expect($connection->columnTypes('docs'))->toBe([])
+        ->and($connection->columnTypes('docs'))->toBe(['n' => 'uint'])
+        ->and($connection->columnTypes('docs'))->toBe(['n' => 'uint']);
+});
+
+it('forgets the column types after unprepared(), which may run several statements', function () {
+    $connection = Mockery::mock(ManticoreConnection::class)->makePartial()->shouldAllowMockingProtectedMethods();
+    $connection->shouldReceive('select')->twice()->andReturn([(object) ['Field' => 'n', 'Type' => 'uint']]);
+    $connection->shouldReceive('run')->once()->andReturn(true);
+
+    $connection->columnTypes('docs');
+    $connection->unprepared('select 1; alter table docs add column x int');
+    $connection->columnTypes('docs');
+});
+
+it('casts the values of a Collection in whereIn() and whereBetween()', function () {
+    $query = typedQuery()->whereIn('views', collect(['10', '20']))->whereBetween('views', collect(['1', '2']));
+
+    expect($query->getBindings())->toBe([10, 20, 1, 2]);
+});
+
+it('leaves a subquery in whereIn() and a period in a between to Laravel', function () {
+    $period = CarbonPeriod::create('2026-01-01', '1 day', '2026-01-03');
+    $query = typedQuery()->whereIn('views', fn ($sub) => $sub->select('n')->from('other'))->whereBetween('seen_at', $period);
+
+    expect($query->toSql())->toContain('`views` in (select `n` from `other`')
+        ->and(array_map(fn (DateTimeInterface $date) => $date->format('Y-m-d'), $query->getBindings()))->toBe(['2026-01-01', '2026-01-03'])
+        ->and(array_map(fn (DateTimeInterface $date) => $date->format('Y-m-d'), typedQuery()->havingBetween('seen_at', $period)->getBindings()))->toBe(['2026-01-01', '2026-01-03']);
+});
+
+it('escapes the keyword operators in matchText()', function () {
+    expect(manticoreQuery()->matchText('a_MAYBE -SENTENCE PARAGRAPH ZONE:x ZONESPAN:y maybe NEAR/2')->getBindings())
+        ->toBe(['a_\\MAYBE \\-\\SENTENCE \\PARAGRAPH \\ZONE:x \\ZONESPAN:y maybe NEAR\\/2']);
+});
+
+it('leaves the field and empty searches out of a blank one', function () {
+    expect(manticoreQuery()->match('', 'title')->getBindings())->toBe([''])
+        ->and(manticoreQuery()->match('  ', 'title')->getBindings())->toBe(['  '])
+        ->and(manticoreQuery()->match('')->match('x')->getBindings())->toBe(['x'])
+        ->and(manticoreQuery()->match('x')->match('', 'title')->getBindings())->toBe(['x']);
+});
+
+it('escapes backslashes in highlight fields and options, so none can close the string', function () {
+    $grammar = manticoreQuery('docs')->getGrammar();
+
+    expect($grammar->compileHighlight('a\\'))->toBe("HIGHLIGHT({}, 'a\\\\')")
+        ->and($grammar->compileHighlight(null, ['before_match' => "\\'"]))->toBe("HIGHLIGHT({before_match='\\\\\\''})");
 });

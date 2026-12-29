@@ -77,6 +77,51 @@ it('runs a left join and finds what has no match', function () {
         ->and(joinTable()->leftJoin('join_b', 'join_a.id', '=', 'join_b.a_id')->whereNull('join_b.note')->pluck('join_a.id')->all())->toBe([3]);
 });
 
+it('counts the rows of a join by a column too, unless distinct', function () {
+    $query = fn () => joinTable()->leftJoin('join_b', 'join_a.id', '=', 'join_b.a_id');
+
+    expect($query()->count('join_a.id'))->toBe(4)
+        ->and($query()->count('join_b.note'))->toBe(4)
+        ->and($query()->distinct()->count('join_a.level'))->toBe(2)
+        ->and(joined()->distinct()->count('join_a.level'))->toBe(2)
+        ->and(joined()->distinct('join_a.level')->count())->toBe(2);
+});
+
+it('counts every row of a left join after distinct(), as on an inner join', function () {
+    $left = joinTable()->leftJoin('join_b', 'join_a.id', '=', 'join_b.a_id');
+
+    expect($left->distinct()->count())->toBe(4)
+        ->and($left->limit)->toBeNull()
+        ->and($left->distinct)->toBeTrue()
+        ->and(joined()->distinct()->count())->toBe(3);
+});
+
+it('counts the distinct values of the column given to distinct() on a left join', function () {
+    $left = joinTable()->leftJoin('join_b', 'join_a.id', '=', 'join_b.a_id');
+
+    expect($left->distinct('join_a.level')->count())->toBe(2);
+});
+
+it('ignores limit and offset in count() of a left join, and keeps them on the query', function () {
+    $query = joinTable()->leftJoin('join_b', 'join_a.id', '=', 'join_b.a_id')->limit(2)->offset(1);
+
+    expect($query->count())->toBe(4)
+        ->and($query->get())->toHaveCount(2);
+});
+
+it('returns only the columns of the left table and short names from getWithFacets() on a join', function () {
+    $keys = fn (array $columns) => array_keys((array) joined()->where('join_b.note', 'x')->getWithFacets($columns)['rows']->first());
+
+    expect($keys(['join_a.*']))->toBe(['id', 'title', 'name', 'level'])
+        ->and($keys(['join_a.id', 'join_b.note']))->toBe(['id', 'note']);
+});
+
+it('counts the facets of a join over the joined rows', function () {
+    $facets = joined()->facet('level')->getWithFacets()['facets'];
+
+    expect($facets['level']->pluck('count(*)', 'level')->all())->toEqual([9 => 1, 5 => 2]);
+});
+
 it('keeps the left table when both have a column', function () {
     expect(joined()->where('join_b.id', 11)->first()->id)->toBe(1);
 });
@@ -110,6 +155,12 @@ it('takes more conditions in the join', function () {
 
 it('searches the left table in a join', function () {
     expect(joined()->match('second')->pluck('join_b.note')->sort()->values()->all())->toBe(['y', 'z']);
+});
+
+it('searches the left table in a join from a grouped condition, as a scope leaves it', function () {
+    $rows = joined()->where(fn (Builder $query) => $query->match('second')->where('join_a.level', 5)->orWhere('join_a.level', 9));
+
+    expect($rows->pluck('join_b.note')->sort()->values()->all())->toBe(['y', 'z']);
 });
 
 it('returns clean rows from cursor()', function () {

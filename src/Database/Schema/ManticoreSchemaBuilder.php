@@ -11,6 +11,7 @@ class ManticoreSchemaBuilder extends Builder
      * so existence checks walk the SHOW TABLES output.
      *
      * @param  string  $table
+     * @return bool
      */
     public function hasTable($table): bool
     {
@@ -35,6 +36,7 @@ class ManticoreSchemaBuilder extends Builder
     {
         return array_map(static fn ($row) => [
             'name' => $row->Table,
+            'schema_qualified_name' => $row->Table,
             'schema' => null,
             'size' => null,
             'comment' => null,
@@ -116,7 +118,7 @@ class ManticoreSchemaBuilder extends Builder
             'auto_increment' => $row->Field === 'id',
             'comment' => $row->Properties !== '' ? $row->Properties : null,
             'generation' => null,
-        ], $this->connection->select('DESC '.$table));
+        ], $this->connection->select('DESC `'.$table.'`'));
     }
 
     /**
@@ -139,7 +141,7 @@ class ManticoreSchemaBuilder extends Builder
             'primary' => true,
         ]];
 
-        foreach ($this->connection->select('DESC '.$table) as $row) {
+        foreach ($this->connection->select('DESC `'.$table.'`') as $row) {
             if ($row->Type === 'text' && str_contains($row->Properties, 'indexed')) {
                 $fullText[] = $row->Field;
             }
@@ -170,11 +172,13 @@ class ManticoreSchemaBuilder extends Builder
 
     /**
      * Drop every index reported by SHOW TABLES.
+     *
+     * @return void
      */
     public function dropAllTables(): void
     {
         foreach ($this->getTables() as $table) {
-            $this->connection->statement('DROP TABLE IF EXISTS '.$table['name']);
+            $this->connection->statement('DROP TABLE IF EXISTS `'.$table['name'].'`');
         }
     }
 }

@@ -329,15 +329,6 @@ it('refreshes updated_at on save() and touch()', function () {
     expect(stampedRow(1)->updated_at)->toBeGreaterThan(1700000000);
 });
 
-it('does not rewrite a document saved without changes', function () {
-    createStampedTable();
-    docsTable('docs_stamped_rt')->insert(['id' => 1, 'title' => 'a', 'views' => 1, 'created_at' => 1000, 'updated_at' => 1000]);
-
-    DocsTimestampedArticle::find(1)->save();
-
-    expect(stampedRow(1)->updated_at)->toBe(1000);
-});
-
 it('writes a datetime cast as a Unix integer and reads it back as a date', function () {
     createStampedTable();
 

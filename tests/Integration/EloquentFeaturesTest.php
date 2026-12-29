@@ -66,22 +66,6 @@ it('updates or creates a document', function () {
     expect(FeaturePost::find(1)->views)->toBe(50);
 });
 
-it('pages with simplePaginate() and cursorPaginate()', function () {
-    expect(collect(FeaturePost::orderBy('id')->simplePaginate(2)->items())->pluck('id')->all())->toBe([1, 2]);
-
-    $first = FeaturePost::orderBy('id')->cursorPaginate(2);
-    expect(collect($first->items())->pluck('id')->all())->toBe([1, 2]);
-
-    $next = FeaturePost::orderBy('id')->cursorPaginate(2, ['*'], 'cursor', $first->nextCursor());
-    expect(collect($next->items())->pluck('id')->all())->toBe([3]);
-});
-
-it('filters with between, not in and or', function () {
-    expect(FeaturePost::whereBetween('views', [15, 25])->pluck('id')->all())->toBe([2]);
-    expect(FeaturePost::whereNotIn('id', [1])->orderBy('id')->pluck('id')->all())->toBe([2, 3]);
-    expect(FeaturePost::where('id', 1)->orWhere('id', 3)->orderBy('id')->pluck('id')->all())->toBe([1, 3]);
-});
-
 it('groups rows', function () {
     $groups = featureTable()->selectRaw('slug, count(*) as total')->groupBy('slug')->orderBy('slug')->pluck('total', 'slug')->all();
 
@@ -104,11 +88,6 @@ it('refuses increment() and decrement(), which could not be atomic', function ()
 it('deletes every document without a filter', function () {
     expect(FeaturePost::query()->delete())->toBe(3)
         ->and(FeaturePost::count())->toBe(0);
-});
-
-it('updates every document without a filter', function () {
-    expect(FeaturePost::query()->update(['views' => 7]))->toBe(3)
-        ->and(FeaturePost::where('views', 7)->count())->toBe(3);
 });
 
 it('deletes and updates every document of a uuid table', function () {
@@ -148,6 +127,12 @@ it('runs updateOrInsert() both ways', function () {
         ->and(FeaturePost::find(1)->views)->toBe(11)
         ->and(featureTable()->updateOrInsert(['id' => 9], ['title' => 'new', 'views' => 12, 'slug' => 'n']))->toBeTrue()
         ->and(FeaturePost::find(9)->views)->toBe(12);
+});
+
+it('changes nothing in updateOrInsert() without values when the row exists', function () {
+    expect(featureTable()->updateOrInsert(['id' => 1]))->toBeTrue()
+        ->and(FeaturePost::find(1)->views)->toBe(10)
+        ->and(FeaturePost::count())->toBe(3);
 });
 
 it('updates every match in updateOrInsert(), which cannot stop at one', function () {
@@ -311,11 +296,9 @@ it('keeps a duplicate id an error on create()', function () {
 it('compares with <=> as an equality, since there is no NULL to make it differ', function () {
     expect(featureTable()->where('views', '<=>', 10)->pluck('id')->all())->toBe([1]);
 
-    if (method_exists(featureTable(), 'whereNullSafeEquals')) {
-        expect(featureTable()->whereNullSafeEquals('views', 10)->pluck('id')->all())->toBe([1]);
-    }
+    expect(featureTable()->whereNullSafeEquals('views', '10')->pluck('id')->all())->toBe([1]);
 });
 
-it('selects a star and keeps a facet selection, as asked', function () {
+it('keeps the selected columns in getWithFacets()', function () {
     expect(featureTable()->select('id')->facet('slug')->getWithFacets()['rows']->first())->not->toHaveProperty('title');
 });

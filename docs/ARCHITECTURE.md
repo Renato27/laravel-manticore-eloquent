@@ -91,11 +91,16 @@ date without a value reads as `null`. [Compatibility](compatibility.md) has the 
 - `UPDATE` only changes attributes; use `replace()` to rewrite a full document.
 - Joins are `INNER` or `LEFT`, one per query, and sub-selects only exist in `FROM`, so `whereHas()`
   and `withCount()` do not work. See [Compatibility](compatibility.md).
-- `replaceWhereId()` and `knn()` by document id go through Manticore Buddy, which only takes
-  numeric ids, so the builder handles UUIDs itself. `replaceWhereId()` tries the native
-  statement, then falls back to read, merge and full `REPLACE`, which is not atomic. A table with
+- An empty `MATCH()` matches everything, but `() ()` matches nothing, so `match()` leaves an empty search
+  out when it combines several calls.
+- Manticore Buddy runs a partial `REPLACE` and a `knn()` by document id, and only takes numeric
+  ids, so the builder handles UUIDs itself. `replaceWhereId()` tries the native
+  statement and, when the server cannot parse it (a UUID, a value with a backslash, a table name
+  that needs backticks), falls back to read, merge and full `REPLACE`, which is not atomic. The refused
+  statement wrote nothing, so the fallback starts from an untouched document. A table with
   an auto-embeddings column goes straight to that merge, leaving the column out, since the native
-  statement keeps the old vector. `knn()` reads the document's vector when the select runs. Its
+  statement keeps the old vector. `knn()` by any id reads the document's vector when the select runs, since
+  Buddy returns a row past the `LIMIT` and, with one, no facets, which `ServerLimitsTest` shows. Its
   compiled form keeps the UUID unquoted because a quoted string there means text to embed and can
   return wrong rows silently. By a numeric id it adds `id != ?`, since the server only leaves the
   source document out when the select lists `id`.
@@ -112,8 +117,8 @@ These are deliberately out of scope for now — not blocked by the design, just 
 2. **Optional sync** database → Manticore. Shipped as a separate package:
    `renatomaldonado/laravel-manticore-sync`.
 3. **`ALTER … RENAME`** of a column. This one *is* an engine limitation: Manticore's `ALTER`
-   only adds/drops columns, so a rename has no compilable form — use `DB::statement` (see
-   *Known limitations*).
+   only adds, drops and modifies columns, so a rename has no compilable form — use
+   `DB::statement` (see *Known limitations*).
 
 Already shipped from earlier iterations of this list: KNN vector search (`knn()`),
 `HIGHLIGHT()` (`highlight()`), and the advanced `text indexed/stored` + table-option

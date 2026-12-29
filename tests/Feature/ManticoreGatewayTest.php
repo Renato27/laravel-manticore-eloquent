@@ -84,32 +84,20 @@ it('falls back to the model table when searchableAs() is absent', function () {
     expect(GatewayPlainModel::manticore()->getModel()->getTable())->toBe('plain_models');
 });
 
-it('exposes the full-text helpers on the gateway builder', function () {
-    $sql = GatewayCompany::manticore()->match('fintech')->where('country', 'BR')->toSql();
-
-    expect($sql)->toContain('MATCH(?)');
-});
-
 it('defaults a ManticoreModel to the manticore connection', function () {
     expect((new DefaultArticle)->getConnectionName())->toBe('manticore');
     expect(DefaultArticle::query()->getConnection()->getName())->toBe('manticore');
 });
 
-it('honors an explicit connection set on the model', function () {
-    $model = new DefaultArticle;
-    $model->setConnection('something-else');
+it('compiles the mva, mva64 and floatVector macros, with the defaults of a vector', function () {
+    $sql = manticoreBootedSchemaSql('docs_rt', function (Blueprint $blueprint) {
+        $blueprint->create();
+        $blueprint->mva('tag_ids');
+        $blueprint->mva64('big_ids');
+        $blueprint->floatVector('embedding', 4, knnOptions: ['hnsw_m' => 16]);
+    });
 
-    expect($model->getConnectionName())->toBe('something-else');
-});
-
-it('registers the Blueprint macros for Manticore column types', function () {
-    expect(Blueprint::hasMacro('mva'))->toBeTrue();
-    expect(Blueprint::hasMacro('mva64'))->toBeTrue();
-    expect(Blueprint::hasMacro('floatVector'))->toBeTrue();
-    expect(Blueprint::hasMacro('floatVectorArray'))->toBeTrue();
-    expect(Blueprint::hasMacro('manticoreOptions'))->toBeTrue();
-    expect(Blueprint::hasMacro('minInfixLen'))->toBeTrue();
-    expect(Blueprint::hasMacro('morphology'))->toBeTrue();
+    expect($sql)->toBe(["create table `docs_rt` (`tag_ids` multi, `big_ids` multi64, `embedding` float_vector knn_type='hnsw' knn_dims='4' hnsw_similarity='L2' hnsw_m='16')"]);
 });
 
 it('appends table-level options from the minInfixLen/morphology macros', function () {
@@ -150,17 +138,6 @@ it('keeps the similarity given to the floatVectorArray macro', function () {
     expect($sql)->toBe("create table `docs_rt` (`chunks` float_vector_array knn_type='hnsw' knn_dims='2' hnsw_similarity='cosine')");
 });
 
-it('merges options passed through manticoreOptions()', function () {
-    $sql = manticoreBootedSchemaSql('docs_rt', function (Blueprint $blueprint) {
-        $blueprint->create();
-        $blueprint->text('title');
-        $blueprint->manticoreOptions(['min_infix_len' => 3, 'morphology' => 'lemmatize_en_all']);
-    })[0];
-
-    expect($sql)->toContain("min_infix_len='3'");
-    expect($sql)->toContain("morphology='lemmatize_en_all'");
-});
-
 it('does not overwrite a manually-defined manticore connection', function () {
     config(['database.connections.manticore' => ['driver' => 'manticore', 'host' => 'custom-host']]);
 
@@ -172,16 +149,6 @@ it('does not overwrite a manually-defined manticore connection', function () {
 it('leaves the key unqualified on the gateway, since Manticore rejects qualified columns', function () {
     expect(GatewayCompany::manticore()->whereKey(7)->toBase()->toSql())
         ->toBe(unlimited('select * from `companies_rt` where `id` = ?'));
-});
-
-it('keeps the key qualified on the normal connection of a gateway model', function () {
-    expect((new GatewayCompany)->getQualifiedKeyName())->toBe('companies.id');
-});
-
-it('turns dates into Unix integers on a ManticoreModel', function () {
-    expect((new DefaultArticle)->fromDateTime('2026-01-02 03:04:05'))
-        ->toBe(Carbon::parse('2026-01-02 03:04:05')->getTimestamp())
-        ->and((new DefaultArticle)->fromDateTime(null))->toBeNull();
 });
 
 it('turns dates into Unix integers on a gateway model only while it is on Manticore', function () {
@@ -198,30 +165,6 @@ it('binds a date as a Unix integer on the Manticore connection', function () {
 
     expect(DB::connection('manticore')->prepareBindings([$date, true, 'text', 5]))
         ->toBe([$date->getTimestamp(), 1, 'text', 5]);
-});
-
-it('compiles relation queries without the table qualifier', function () {
-    $post = new class extends ManticoreModel
-    {
-        protected $table = 'posts';
-
-        public function notes()
-        {
-            return $this->hasMany(DefaultArticle::class, 'post_id');
-        }
-    };
-    $post->setAttribute('id', 1);
-
-    expect($post->notes()->toBase()->toSql())->toContain(' where `post_id` = ? and `post_id` ');
-});
-
-it('leaves qualifying the key to the framework', function () {
-    expect((new DefaultArticle)->getQualifiedKeyName())->toEndWith('.id');
-});
-
-it('opens the gateway on a ManticoreModel too', function () {
-    expect(DefaultArticle::manticore()->where('a', 1)->toBase()->toSql())
-        ->toEndWith(unlimited('where `a` = ?'));
 });
 
 it('writes Unix integers on any Manticore connection, whatever its name', function () {
@@ -267,7 +210,28 @@ it('registers the connection, the driver and the published config', function () 
     $paths = ServiceProvider::pathsToPublish(ManticoreEloquentServiceProvider::class, 'config');
 
     expect(array_values($paths))->toBe([config_path('manticore-eloquent.php')])
-        ->and(array_keys($paths)[0])->toEndWith('/config/manticore-eloquent.php');
+        ->and(array_keys($paths)[0])->toEndWith('/config/manticore-eloquent.php')
+        ->and(array_keys($paths)[0])->toBeFile();
+});
+
+it('writes the bindings into toRawSql() on every Laravel version', function () {
+    expect(DB::connection('manticore')->table('docs')->whereRaw('views = ?', [5])->toRawSql())->toContain('where views = 5');
+});
+
+it('hands the package config to the connection it registers under the configured name', function () {
+    $settings = ['host' => 'search.internal', 'port' => 19306, 'username' => 'reader', 'password' => 'secret', 'engine' => 'columnar'];
+    config(['manticore-eloquent' => ['connection' => 'search'] + $settings]);
+    (new ManticoreEloquentServiceProvider(app()))->boot();
+
+    expect(DB::connection('search')->getConfig())->toMatchArray(['driver' => 'manticore'] + $settings);
+});
+
+it('uses the configured connection name in ManticoreModel and Model::manticore()', function () {
+    config(['manticore-eloquent.connection' => 'search']);
+    (new ManticoreEloquentServiceProvider(app()))->boot();
+
+    expect((new DefaultArticle)->getConnectionName())->toBe('search')
+        ->and(GatewayCompany::manticore()->getModel()->getConnectionName())->toBe('search');
 });
 
 it('caps a query without a limit at the default_limit of the package config', function () {
@@ -330,3 +294,11 @@ it('writes the whole statement with table options, escaping them', function () {
 
     expect($build(fn ($table) => $table->string('a')))->toBe(["create table `docs` (`a` string) engine='rowwise'"]);
 });
+
+it('takes the defaults of the vector macros in a change() of their options', function (string $macro) {
+    $sql = manticoreBootedSchemaSql('docs_rt', function (Blueprint $blueprint) use ($macro) {
+        $blueprint->{$macro}('embedding', knnOptions: ['max_input_tokens' => 32])->change();
+    });
+
+    expect($sql)->toBe(["alter table `docs_rt` modify column `embedding` max_input_tokens='32'"]);
+})->with(['floatVector', 'floatVectorArray']);

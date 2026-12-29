@@ -11,22 +11,34 @@ Requires the column to be declared as a `floatVector`, or a `floatVectorArray` f
 Article::query()
     ->knn('embedding', $queryVector, k: 10)   // optional ef: ->knn(..., ef: 2000)
     ->selectRaw('*, knn_dist() as distance')
+    ->limit(10)
     ->get();
 
 // "more like this document": pass a document id instead of a vector. It returns the
 // neighbours without the source document, whatever the select lists. A UUID works too.
-Article::query()->knn('embedding', $article->id, k: 10)->get();
+Article::query()->knn('embedding', $article->id, k: 10)->limit(10)->get();
 
 // The 4th argument is the whole option block — knn(…, {ef=2000, rescore=1}). Any option
 // Manticore accepts there goes through; float options need a float (3.0, not 3).
 Article::query()
     ->knn('embedding', $queryVector, k: 10, ef: ['ef' => 2000, 'rescore' => true])
+    ->limit(10)
     ->get();
 ```
 
-A numeric id adds `id != ?` to the query. Manticore only leaves the source document out when the
-select lists `id`, so `pluck('title')` would bring it back first, at distance 0. The manual does not
-say either way, so `ServerLimitsTest` shows it.
+**`k` does not limit the rows.** [The manual](https://manual.manticoresearch.com/Searching/KNN) has it
+as deprecated, in favour of the query's limit, and a query without one returns every row it can, up to
+the whole table. Set a `limit()`:
+
+```php
+Article::query()->knn('embedding', $queryVector, k: 10)->limit(10)->get();
+```
+
+The rows always come by distance. An `orderBy()` only applies after it, as the manual says.
+
+A search by document id runs one more query, to read the vector of that document, and leaves it out
+with `id != ?`. Manticore can search by a numeric id itself, but returns one row past the limit and no
+facets, which the manual does not cover and `ServerLimitsTest` shows. `toSql()` shows the id.
 
 On a relational model with the `HasManticore` trait, start from `Company::manticore()` instead of
 `Company::query()`.
@@ -53,7 +65,7 @@ $table->floatVector('embedding', similarity: 'cosine', knnOptions: [
 
 ```php
 // knn(`embedding`, 10, ?)  with the text bound
-Article::query()->knnText('embedding', 'leather purse', k: 10)->get();
+Article::query()->knnText('embedding', 'leather purse', k: 10)->limit(10)->get();
 ```
 
 It takes the same `ef` and option block as `knn()`, and works on a `floatVectorArray` too. Pass the
@@ -61,6 +73,49 @@ text to `knnText()`, not to `knn()`: there a string is a document id.
 
 Writes leave the column out, and the server fills it. `replaceWhereId()` gets the vector embedded
 again from the new text, as described in [Partial replace](writing-documents.md#partial-replace).
+
+## Long texts
+
+[`knnOptions`](migrations.md#vector-columns) also takes what the server offers for
+[long texts](https://manual.manticoresearch.com/Searching/KNN). `max_input_tokens` caps the tokens
+read from each text of a local model, and `0`, the default, is the model's own limit.
+
+`chunk_strategy` splits a text instead of truncating it, the default:
+
+| `chunk_strategy` | Column | Vectors |
+|---|---|---|
+| `mean` | `floatVector` | One, the average of the chunks |
+| `fixed`, `recursive`, `sentence` | `floatVectorArray` | One per chunk |
+
+`max_tokens` sizes the chunks, `overlap_tokens` needs a `max_tokens` above `0`, and `max_chunks`
+caps the vectors of a document.
+
+```php
+$table->floatVectorArray('passages', similarity: 'cosine', knnOptions: [
+    'model_name' => 'sentence-transformers/all-MiniLM-L6-v2',
+    'from' => 'body',
+    'chunk_strategy' => 'sentence',
+    'max_tokens' => 128,
+]);
+```
+
+## Changing the model options
+
+The server can change `max_input_tokens`, and for a remote model `api_key`, `api_url` and
+`api_timeout`, as [the manual](https://manual.manticoresearch.com/Updating_table_schema_and_settings)
+describes. Use [`change()`](migrations.md#changing-columns):
+
+```php
+$table->floatVector('embedding', knnOptions: ['max_input_tokens' => 512])->change();
+```
+
+Existing documents keep their vectors, and a new `max_input_tokens` applies to what is embedded from
+then on. Rewrite a document with `replace()` to embed it again, or a whole `floatVector` column with
+[`REBUILD EMBEDDINGS`](https://manual.manticoresearch.com/Updating_table_schema_and_settings):
+`DB::connection('manticore')->statement('ALTER TABLE articles_rt REBUILD EMBEDDINGS embedding')`.
+
+The chunking options, the model and
+the index options are set when the column is created: to change one, make a new table and reindex.
 
 ## Writing vectors
 
@@ -113,7 +168,7 @@ class Article extends ManticoreModel
 Article::create(['chunks' => [[0.1, 0.2, 0.3], [0.4, 0.5, 0.6]]]); // → values ([[0.1, 0.2, 0.3], [0.4, 0.5, 0.6]])
 Article::query()->where('id', 1)->first()->chunks;                // → [[0.1, 0.2, 0.3], [0.4, 0.5, 0.6]]
 
-Article::query()->knn('chunks', $queryVector, k: 10)->get();
+Article::query()->knn('chunks', $queryVector, k: 10)->limit(10)->get();
 ```
 
 The query builder writes the same arrays without the cast, which is what reads them back as

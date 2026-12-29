@@ -42,3 +42,25 @@ function supportsFloatVectorArray(): bool
 
     return $supported;
 }
+
+/**
+ * Whether the server takes non-ASCII letters in names, which the oldest server CI tests refuses.
+ */
+function supportsNonAsciiNames(): bool
+{
+    static $supported = null;
+
+    if ($supported === null) {
+        $db = DB::connection('manticore');
+
+        try {
+            $db->statement('CREATE TABLE IF NOT EXISTS non_ascii_name_probe (é int)');
+            $db->statement('DROP TABLE IF EXISTS non_ascii_name_probe');
+            $supported = true;
+        } catch (QueryException) {
+            $supported = false;
+        }
+    }
+
+    return $supported;
+}
