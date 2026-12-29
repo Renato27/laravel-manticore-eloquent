@@ -7,15 +7,14 @@ use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Query\Expression;
 use ManticoreEloquent\Database\Query\VectorArray;
 
-/**
- * Several vectors per document, for a float_vector_array column: [[0.1, 0.2], [0.3, 0.4]].
- */
 class VectorArrayCast implements CastsAttributes
 {
     /**
-     * A float_vector_array reads back as "[[0.100000,0.200000]]", and "[]" when it has no vectors.
+     * Read a float_vector_array, several vectors per document, which comes back as
+     * "[[0.100000,0.200000]]", or "[]" when it has none.
      *
      * @param  Model  $model
+     * @param  string  $key
      * @param  mixed  $value
      * @param  array<string, mixed>  $attributes
      * @return array<int, mixed>|null
@@ -32,7 +31,10 @@ class VectorArrayCast implements CastsAttributes
     }
 
     /**
+     * Write a list of vectors, such as [[0.1, 0.2], [0.3, 0.4]], as an inlined literal.
+     *
      * @param  Model  $model
+     * @param  string  $key
      * @param  mixed  $value
      * @param  array<string, mixed>  $attributes
      * @return mixed

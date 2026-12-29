@@ -13,6 +13,7 @@ class MvaCast implements CastsAttributes
      * A multi-value attribute reads back as "1,2".
      *
      * @param  Model  $model
+     * @param  string  $key
      * @param  mixed  $value
      * @param  array<string, mixed>  $attributes
      * @return array<int, int>
@@ -29,7 +30,10 @@ class MvaCast implements CastsAttributes
     }
 
     /**
+     * Write a list of integers as an inlined multi-value tuple.
+     *
      * @param  Model  $model
+     * @param  string  $key
      * @param  mixed  $value
      * @param  array<string, mixed>  $attributes
      * @return mixed

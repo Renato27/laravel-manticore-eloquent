@@ -8,10 +8,10 @@ use Illuminate\Database\Query\Processors\MySqlProcessor;
 class ManticoreProcessor extends MySqlProcessor
 {
     /**
-     * A join names a column table.column where MySQL names it column, and a star also brings the
-     * columns of the other table. On Manticore the left table has no prefix, so it wins, as it
-     * does not on MySQL only because the columns come in the other order.
+     * A join names a column table.column where MySQL names it column, and a star brings the other
+     * table's columns too. The left table has no prefix, so it wins, unlike on MySQL.
      *
+     * @param  Builder  $query
      * @param  array  $results
      * @return array
      */
@@ -44,6 +44,7 @@ class ManticoreProcessor extends MySqlProcessor
     /**
      * The MySQL protocol reports 0 as the id of a UUID document, which only LAST_INSERT_ID() has.
      *
+     * @param  Builder  $query
      * @param  string  $sql
      * @param  array  $values
      * @param  string|null  $sequence

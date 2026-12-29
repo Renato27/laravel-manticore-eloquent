@@ -11,6 +11,8 @@ trait HasManticore
     /**
      * Query this model through Manticore on demand, leaving its normal connection alone.
      * Honors a searchableAs() method to pick the index name.
+     *
+     * @return EloquentBuilder
      */
     public static function manticore(): EloquentBuilder
     {
@@ -28,9 +30,8 @@ trait HasManticore
     }
 
     /**
-     * A timestamp column holds a Unix integer, so that is what a date attribute stores while
-     * the model is on Manticore. Reading it back needs nothing extra, since Eloquent already
-     * takes an integer as a date. Any other connection keeps its own format.
+     * A date attribute on Manticore stores the Unix integer a timestamp column holds, which
+     * Eloquent already reads back as a date. Any other connection keeps its own format.
      *
      * @param  mixed  $value
      * @return mixed
@@ -66,11 +67,15 @@ trait HasManticore
     }
 
     /**
-     * Whether a value read from Manticore means there is none for this attribute.
+     * Whether a value read from Manticore means this attribute has none. A 0 is a real value
+     * for an int backed enum that has a case for it.
+     *
+     * @param  string  $key
+     * @param  mixed  $value
+     * @return bool
      */
     protected function holdsNoValue(string $key, mixed $value): bool
     {
-        // An int backed enum with no case for 0 could not read it.
         if ($value === 0 && $this->isEnumCastable($key)) {
             $enum = $this->getCasts()[$key];
 

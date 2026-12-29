@@ -22,9 +22,10 @@ class ManticoreConnection extends MySqlConnection
     protected array $columnTypes = [];
 
     /**
-     * The type of each column of a table, as DESC reports it. Empty when it is not a single
-     * table that exists, which leaves the server to answer whatever is asked of it.
+     * Column types of a table per DESC, empty unless it is a single existing table. An empty answer
+     * is not remembered, since pretend() reads nothing.
      *
+     * @param  string  $table
      * @return array<string, string>
      */
     public function columnTypes(string $table): array
@@ -45,7 +46,6 @@ class ManticoreConnection extends MySqlConnection
             return [];
         }
 
-        // pretend() reads nothing, so an empty answer is not remembered.
         if ($columns === []) {
             return [];
         }
@@ -57,6 +57,7 @@ class ManticoreConnection extends MySqlConnection
      * Manticore reports a repeated id as a generic error and not as MySQL's 1062. Knowing it is what
      * lets createOrFirst() and firstOrCreate() find the document that already exists.
      *
+     * @param  Exception  $exception
      * @return bool
      */
     protected function isUniqueConstraintError(Exception $exception)
@@ -97,6 +98,7 @@ class ManticoreConnection extends MySqlConnection
      * A timestamp column holds a Unix integer, so a date is sent as one. As a date string it
      * would be rejected by UPDATE, and stored as 0 by INSERT.
      *
+     * @param  array  $bindings
      * @return array
      */
     public function prepareBindings(array $bindings)
@@ -112,6 +114,8 @@ class ManticoreConnection extends MySqlConnection
 
     /**
      * Use the Manticore query grammar in place of the MySQL one.
+     *
+     * @return ManticoreQueryGrammar
      */
     protected function getDefaultQueryGrammar(): ManticoreQueryGrammar
     {
@@ -120,6 +124,8 @@ class ManticoreConnection extends MySqlConnection
 
     /**
      * Use the Manticore schema grammar in place of the MySQL one.
+     *
+     * @return ManticoreSchemaGrammar
      */
     protected function getDefaultSchemaGrammar(): ManticoreSchemaGrammar
     {
@@ -127,9 +133,8 @@ class ManticoreConnection extends MySqlConnection
     }
 
     /**
-     * Laravel 12 dropped Connection::withTablePrefix() — grammars now read the prefix
-     * straight from their connection. We only call it on the versions that still have it,
-     * which also need to be told the connection, for toRawSql().
+     * Apply the table prefix on the versions that still have withTablePrefix() (Laravel 12 dropped
+     * it). Those also need the grammar to be told the connection, for toRawSql().
      *
      * @template TGrammar of \Illuminate\Database\Grammar
      *
@@ -149,6 +154,8 @@ class ManticoreConnection extends MySqlConnection
 
     /**
      * Hand back a schema builder that introspects Manticore via SHOW TABLES / DESC.
+     *
+     * @return ManticoreSchemaBuilder
      */
     public function getSchemaBuilder(): ManticoreSchemaBuilder
     {
@@ -161,6 +168,8 @@ class ManticoreConnection extends MySqlConnection
 
     /**
      * Use the Manticore result post-processor.
+     *
+     * @return ManticoreProcessor
      */
     protected function getDefaultPostProcessor(): ManticoreProcessor
     {
@@ -169,6 +178,8 @@ class ManticoreConnection extends MySqlConnection
 
     /**
      * Start queries on the Manticore-aware builder, so models inherit match()/option()/facet().
+     *
+     * @return ManticoreQueryBuilder
      */
     public function query(): ManticoreQueryBuilder
     {

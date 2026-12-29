@@ -5,19 +5,17 @@ namespace ManticoreEloquent\Database\Query;
 use Illuminate\Database\Query\Expression;
 use InvalidArgumentException;
 
-/**
- * A float_vector_array value as Manticore takes it: an array of vectors such as [[0.1, 0.2]],
- * where [] means no vectors. The server refuses it as a quoted string, so it is inlined, which is
- * safe since every component is cast to a float.
- *
- * @see https://manual.manticoresearch.com/Creating_a_table/Data_types#Float-vector-array
- */
 final class VectorArray
 {
     /**
-     * The literal of a list of vectors, or of the form the server reads back, "[[1.000000,0.5]]".
+     * The inlined literal of a list of vectors, or of its read-back form. The server refuses it
+     * quoted, and inlining is safe since every component is cast to a float.
+     *
+     * @see https://manual.manticoresearch.com/Creating_a_table/Data_types#Float-vector-array
      *
      * @param  array<int, mixed>|string  $value
+     * @param  string  $column
+     * @return Expression
      *
      * @throws InvalidArgumentException
      */
@@ -38,6 +36,9 @@ final class VectorArray
     /**
      * Whether a value is an array of scalars, as a vector or a multi-value attribute is. A nested
      * array or object would be cast to 1, so it is not one.
+     *
+     * @param  mixed  $value
+     * @return bool
      */
     public static function isFlatList(mixed $value): bool
     {
@@ -48,6 +49,7 @@ final class VectorArray
      * Whether every value of an array is a vector.
      *
      * @param  array<int|string, mixed>  $value
+     * @return bool
      */
     public static function isListOfVectors(array $value): bool
     {
@@ -58,6 +60,7 @@ final class VectorArray
      * The list, when it is a flat one.
      *
      * @param  array<int|string, mixed>  $list
+     * @param  string  $column
      * @return array<int|string, mixed>
      *
      * @throws InvalidArgumentException
@@ -72,10 +75,10 @@ final class VectorArray
     }
 
     /**
-     * The vectors of the form the server reads back, which is JSON, or null when the string is not
-     * a JSON array. A JSON object stays an object, so literal() rejects it rather than dropping its
-     * keys, and checks that each element is a vector.
+     * Decode the JSON array the server reads back, or null when it is not one. A JSON object stays
+     * an object, so literal() rejects it rather than dropping its keys.
      *
+     * @param  string  $value
      * @return array<int, mixed>|null
      */
     public static function parse(string $value): ?array

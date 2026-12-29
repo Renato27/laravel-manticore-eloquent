@@ -10,7 +10,10 @@ use ManticoreEloquent\Database\Query\VectorArray;
 class VectorCast implements CastsAttributes
 {
     /**
+     * Read a float vector back as a list of floats.
+     *
      * @param  Model  $model
+     * @param  string  $key
      * @param  mixed  $value
      * @param  array<string, mixed>  $attributes
      * @return array<int, float>|null
@@ -27,7 +30,10 @@ class VectorCast implements CastsAttributes
     }
 
     /**
+     * Write a list of numbers as an inlined vector tuple.
+     *
      * @param  Model  $model
+     * @param  string  $key
      * @param  mixed  $value
      * @param  array<string, mixed>  $attributes
      * @return mixed

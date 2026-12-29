@@ -13,6 +13,8 @@ class ManticoreEloquentServiceProvider extends ServiceProvider
 {
     /**
      * Merge the package config and register the Manticore database driver.
+     *
+     * @return void
      */
     public function register(): void
     {
@@ -23,6 +25,8 @@ class ManticoreEloquentServiceProvider extends ServiceProvider
 
     /**
      * Publish the config and wire up the connection and the macros.
+     *
+     * @return void
      */
     public function boot(): void
     {
@@ -37,6 +41,8 @@ class ManticoreEloquentServiceProvider extends ServiceProvider
 
     /**
      * getWithFacets() on Eloquent, since the query builder knows nothing of scopes and models.
+     *
+     * @return void
      */
     protected function registerEloquentMacros(): void
     {
@@ -50,6 +56,8 @@ class ManticoreEloquentServiceProvider extends ServiceProvider
 
     /**
      * Register the "manticore" database driver (driver => 'manticore').
+     *
+     * @return void
      */
     protected function registerManticoreDriver(): void
     {
@@ -65,6 +73,8 @@ class ManticoreEloquentServiceProvider extends ServiceProvider
     /**
      * Auto-derive the database connection from config/manticore-eloquent.php so users
      * don't have to edit config/database.php. Respects a manually-defined connection.
+     *
+     * @return void
      */
     protected function registerManticoreDatabaseConnection(): void
     {
@@ -90,8 +100,10 @@ class ManticoreEloquentServiceProvider extends ServiceProvider
     }
 
     /**
-     * Register Manticore-specific column types on the schema Blueprint, so migrations
-     * can declare them the Laravel way.
+     * Register the Manticore column types and table options on Blueprint. floatVectorArray defaults
+     * to L2 only when indexed, so a similarity without knn reaches the grammar, which refuses it.
+     *
+     * @return void
      */
     protected function registerBlueprintMacros(): void
     {
@@ -114,7 +126,6 @@ class ManticoreEloquentServiceProvider extends ServiceProvider
         }
 
         if (! Blueprint::hasMacro('floatVectorArray')) {
-            // The L2 default goes only to an indexed column, so a similarity given without knn reaches the grammar, which refuses it.
             Blueprint::macro('floatVectorArray', function (string $column, ?int $dims = null, ?string $knnType = 'hnsw', ?string $similarity = null, array $knnOptions = []) {
                 $similarity ??= $knnType === null ? null : 'L2';
 
