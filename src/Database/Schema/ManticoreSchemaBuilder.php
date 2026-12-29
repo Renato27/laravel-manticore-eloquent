@@ -11,6 +11,7 @@ class ManticoreSchemaBuilder extends Builder
      * so existence checks walk the SHOW TABLES output.
      *
      * @param  string  $table
+     * @return bool
      */
     public function hasTable($table): bool
     {
@@ -171,6 +172,8 @@ class ManticoreSchemaBuilder extends Builder
 
     /**
      * Drop every index reported by SHOW TABLES.
+     *
+     * @return void
      */
     public function dropAllTables(): void
     {
