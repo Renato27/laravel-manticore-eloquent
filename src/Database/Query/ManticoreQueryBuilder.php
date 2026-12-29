@@ -116,6 +116,20 @@ class ManticoreQueryBuilder extends Builder
     }
 
     /**
+     * Compare as where() does, with the value in its column's type. The parent is not called, as
+     * not every supported Laravel has it.
+     *
+     * @param  string  $column
+     * @param  mixed  $value
+     * @param  string  $boolean
+     * @return static
+     */
+    public function whereNullSafeEquals($column, $value, $boolean = 'and')
+    {
+        return $this->where($column, '=', $value, $boolean);
+    }
+
+    /**
      * Add a "where in" clause, with the values in their column's type.
      *
      * @param  string  $column
@@ -252,6 +266,11 @@ class ManticoreQueryBuilder extends Builder
      */
     protected function castToColumn(mixed $column, mixed $value): mixed
     {
+        // A string column drops an unquoted bool, so it takes the 1 or 0 MySQL would store.
+        if (is_bool($value)) {
+            return $this->columnType($column) === 'string' ? (string) (int) $value : $value;
+        }
+
         if (! is_int($value) && ! is_float($value) && ! is_string($value)) {
             return $value;
         }
@@ -277,7 +296,9 @@ class ManticoreQueryBuilder extends Builder
             return (int) $value;
         }
 
-        return strtotime($value) ?: $value;
+        $time = strtotime($value);
+
+        return $time === false ? $value : $time;
     }
 
     /**
@@ -336,20 +357,27 @@ class ManticoreQueryBuilder extends Builder
     {
         $type = $this->columnType($column);
 
-        if (in_array($type, ['uint', 'bigint', 'bool', 'timestamp'], true)
+        $isInteger = in_array($type, ['uint', 'bigint', 'bool', 'timestamp'], true);
+
+        if ($isInteger
             && is_numeric($value)
-            && filter_var($value, FILTER_VALIDATE_INT) === false
+            && (is_float($value) || filter_var($value, FILTER_VALIDATE_INT) === false)
             && abs((float) $value) < PHP_INT_MAX) {
             $value = (int) round((float) $value);
         }
 
-        $value = $this->castToColumn($column, $value);
+        // A float left here is one no integer can hold, INF and NAN included.
+        $isInvalid = $isInteger && is_float($value);
 
-        $isInvalid = is_string($value) && match ($type) {
-            'uint', 'bigint', 'float', 'bool', 'timestamp' => true,
-            'json' => $value !== '' && json_decode($value) === null && json_last_error() !== JSON_ERROR_NONE,
-            default => false,
-        };
+        if (! $isInvalid) {
+            $value = $this->castToColumn($column, $value);
+
+            $isInvalid = is_string($value) && match ($type) {
+                'uint', 'bigint', 'float', 'bool', 'timestamp' => true,
+                'json' => $value !== '' && json_decode($value) === null && json_last_error() !== JSON_ERROR_NONE,
+                default => false,
+            };
+        }
 
         if ($isInvalid) {
             throw new InvalidArgumentException("Column [{$column}] is of type {$type}, so it cannot store [{$value}].");
@@ -898,7 +926,7 @@ class ManticoreQueryBuilder extends Builder
      */
     public function count($columns = '*')
     {
-        return $this->hasLeftJoin() && $columns === '*' ? $this->everyRow(clone $this)->get()->count() : parent::count($columns);
+        return $this->hasLeftJoin() && ($columns === '*' || ! $this->distinct) ? $this->everyRow(clone $this)->get()->count() : parent::count($columns);
     }
 
     /**

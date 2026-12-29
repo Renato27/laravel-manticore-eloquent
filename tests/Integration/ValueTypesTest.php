@@ -220,9 +220,13 @@ it('rounds a decimal written to an integer column, which UPDATE would store as g
     typedTable()->insert(['id' => 3, 'views' => 3.6]);
 
     expect((int) typedTable()->where('id', 3)->value('views'))->toBe(4);
+
+    typedTable()->where('id', 1)->update(['views' => 7.0]);
+
+    expect((int) typedTable()->where('id', 1)->value('views'))->toBe(7);
 });
 
-it('refuses a word written to a numeric column, which the server would store as 0 or skip', function (string $column, string $value) {
+it('refuses a word written to a numeric column, which the server would store as 0 or skip', function (string $column, mixed $value) {
     expect(fn () => typedTable()->insert(['id' => 3, $column => $value]))
         ->toThrow(InvalidArgumentException::class, "Column [{$column}]")
         ->and(fn () => typedTable()->where('id', 1)->update([$column => $value]))
@@ -235,6 +239,10 @@ it('refuses a word written to a numeric column, which the server would store as 
     'a bool' => ['published', 'abc'],
     'a timestamp' => ['seen_at', 'not a date'],
     'an oversized number' => ['total', '99999999999999999999'],
+    'an oversized float' => ['total', 1e20],
+    'an infinite float' => ['views', INF],
+    'not a number in a bool' => ['published', NAN],
+    'an oversized float in a timestamp' => ['seen_at', 1e20],
 ]);
 
 it('refuses an id the server would read as another number, or replace by a generated one', function (string $id) {
@@ -278,4 +286,20 @@ it('sees a column added by unprepared()', function () {
     typedTable()->where('id', 1)->update(['extra' => '7']);
 
     expect(typedTable()->where('extra', '>=', '7')->pluck('id')->all())->toBe([1]);
+});
+
+it('writes and filters a bool in a string column as 1 or 0, as MySQL would', function () {
+    typedTable()->insert(['id' => 3, 'slug' => true]);
+    typedTable()->where('id', 2)->update(['slug' => false]);
+
+    expect(typedTable()->where('id', 3)->value('slug'))->toBe('1')
+        ->and(typedTable()->where('id', 2)->value('slug'))->toBe('0')
+        ->and(typedTable()->where('slug', true)->pluck('id')->all())->toBe([3])
+        ->and(typedTable()->where('slug', false)->pluck('id')->all())->toBe([2]);
+});
+
+it('writes the Unix epoch, which is a date and not a failure to read one', function () {
+    typedTable()->where('id', 1)->update(['seen_at' => '1970-01-01 00:00:00 UTC']);
+
+    expect((int) typedTable()->where('id', 1)->value('seen_at'))->toBe(0);
 });

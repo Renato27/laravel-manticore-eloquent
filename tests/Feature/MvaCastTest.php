@@ -28,6 +28,10 @@ it('forces every value to an integer, so nothing else reaches the SQL', function
     expect(mvaRaw(new MvaCastDoc(['tag_ids' => ['1) or (1=1', 2]])))->toBe('(1, 2)');
 });
 
+it('refuses a list inside the list, whose parts would be cast to 1', function () {
+    expect(fn () => new MvaCastDoc(['tag_ids' => [[5, 6], 7]]))->toThrow(InvalidArgumentException::class, 'Column [tag_ids] takes a list of numbers');
+});
+
 it('reads the comma separated form as integers', function () {
     $doc = (new MvaCastDoc)->newFromBuilder(['tag_ids' => '3,4']);
 

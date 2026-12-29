@@ -2,6 +2,7 @@
 
 namespace ManticoreEloquent\Concerns;
 
+use BackedEnum;
 use Illuminate\Database\Eloquent\Builder as EloquentBuilder;
 use ManticoreEloquent\Database\ManticoreConnection;
 
@@ -69,6 +70,13 @@ trait HasManticore
      */
     protected function holdsNoValue(string $key, mixed $value): bool
     {
+        // An int backed enum with no case for 0 could not read it.
+        if ($value === 0 && $this->isEnumCastable($key)) {
+            $enum = $this->getCasts()[$key];
+
+            return is_subclass_of($enum, BackedEnum::class) && $enum::tryFrom(0) === null;
+        }
+
         if (in_array($value, [0, '0'], true)) {
             return $this->isDateAttribute($key) || $this->isDateCastableWithCustomFormat($key);
         }

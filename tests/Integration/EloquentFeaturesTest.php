@@ -290,9 +290,7 @@ it('keeps a duplicate id an error on create()', function () {
 it('compares with <=> as an equality, since there is no NULL to make it differ', function () {
     expect(featureTable()->where('views', '<=>', 10)->pluck('id')->all())->toBe([1]);
 
-    if (method_exists(featureTable(), 'whereNullSafeEquals')) {
-        expect(featureTable()->whereNullSafeEquals('views', 10)->pluck('id')->all())->toBe([1]);
-    }
+    expect(featureTable()->whereNullSafeEquals('views', '10')->pluck('id')->all())->toBe([1]);
 });
 
 it('selects a star and keeps a facet selection, as asked', function () {

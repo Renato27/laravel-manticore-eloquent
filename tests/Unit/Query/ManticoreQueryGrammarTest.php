@@ -789,6 +789,10 @@ it('puts a filter value in its column type', function (string $column, mixed $va
     'a qualified bigint column' => ['docs.id', '10', 10],
     'a number in a bool column' => ['on', '1', 1],
     'a number in a timestamp' => ['seen_at', '1000', 1000],
+    'the epoch in a timestamp' => ['seen_at', '1970-01-01 00:00:00 UTC', 0],
+    'true in a string column' => ['slug', true, '1'],
+    'false in a string column' => ['slug', false, '0'],
+    'a bool in a uint column' => ['views', true, true],
     'a number in a string column' => ['slug', 10, '10'],
     'a uuid is never converted' => ['ref', '123', '123'],
     'a json path is not a column' => ['meta->views', '10', '10'],
@@ -1228,6 +1232,19 @@ it('wraps a table list with spaces', function () {
     expect(manticoreQuery('a, b')->limit(1)->toSql())->toBe('select * from `a`, `b` limit 1');
 });
 
+it('refuses a highlight option name that would be read as SQL', function () {
+    expect(fn () => manticoreQuery('docs')->highlight('title', ['limit=5}), id as pwned, HIGHLIGHT({limit' => 1]))
+        ->toThrow(InvalidArgumentException::class, 'Invalid Manticore option name');
+});
+
+it('puts a whereNullSafeEquals() value in its column type, as where() does', function () {
+    expect(typedQuery()->whereNullSafeEquals('views', '10')->getBindings())->toBe([10])
+        ->and(typedQuery()->whereNullSafeEquals('seen_at', '2026-01-02 00:00:00 UTC')->getBindings())->toBe([1767312000])
+        ->and(typedQuery()->whereNullSafeEquals('score', 1.5)->toSql())->toContain('`score` = 1.5')
+        ->and(typedQuery()->whereNullSafeEquals('views', null)->toSql())->toContain('`views` = 0')
+        ->and(typedQuery()->where('slug', 'a')->whereNullSafeEquals('views', '10', 'or')->toSql())->toContain('or `views` = ?');
+});
+
 it('escapes quotes in highlight fields and options', function () {
     expect(manticoreQuery('docs')->getGrammar()->compileHighlight("a'b"))->toBe("HIGHLIGHT({}, 'a\\'b')")
         ->and(manticoreQuery('docs')->getGrammar()->compileHighlight(null, ['before_match' => "it's"]))->toBe("HIGHLIGHT({before_match='it\\'s'})");
@@ -1282,6 +1299,10 @@ it('refuses what cannot go in a numeric column before reaching the server', func
     ['on', 'yes'],
     ['seen_at', 'not a date'],
     ['meta', 'not json'],
+    ['views', 1e20],
+    ['id', INF],
+    ['on', NAN],
+    ['seen_at', -1e20],
 ]);
 
 function vectorArrayQuery(): ManticoreQueryBuilder

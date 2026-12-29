@@ -161,3 +161,27 @@ it('reads an empty enum and an empty encrypted value as null on a model', functi
 
     expect($model->find(3)->slug)->toBe(NullableStatus::On);
 });
+
+enum NullableLevel: int
+{
+    case High = 2;
+}
+
+enum ZeroLevel: int
+{
+    case None = 0;
+}
+
+it('reads an unfilled int backed enum as null, unless the enum has a case for 0', function () {
+    $without = new class extends NullablePost
+    {
+        protected $casts = ['views' => NullableLevel::class];
+    };
+    $with = new class extends NullablePost
+    {
+        protected $casts = ['views' => ZeroLevel::class];
+    };
+
+    expect($without->find(2)->views)->toBeNull()
+        ->and($with->find(2)->views)->toBe(ZeroLevel::None);
+});

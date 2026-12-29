@@ -157,7 +157,7 @@ class ManticoreQueryGrammar extends MySqlGrammar
         $pairs = [];
 
         foreach ($options as $key => $value) {
-            $pairs[] = $key.'='.$this->formatHighlightOptionValue($value);
+            $pairs[] = $this->validateOptionKey((string) $key).'='.$this->formatHighlightOptionValue($value);
         }
 
         return implode(', ', $pairs);
