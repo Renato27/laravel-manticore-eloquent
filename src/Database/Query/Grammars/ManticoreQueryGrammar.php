@@ -483,8 +483,8 @@ class ManticoreQueryGrammar extends MySqlGrammar
     }
 
     /**
-     * Brings the leading MATCH out in front, as the server refuses it in the parentheses Eloquent puts
-     * around a scope. One followed by an OR stays, for the server to refuse.
+     * Brings the leading MATCH out of the parentheses Eloquent puts around a scope, which the server
+     * refuses. An OR after the next where stays among the filters; one right after MATCH is refused.
      *
      * @param  array<int, array<string, mixed>>  $wheres
      * @return array<int, array<string, mixed>>

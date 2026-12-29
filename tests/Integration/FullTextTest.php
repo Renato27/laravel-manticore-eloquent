@@ -168,7 +168,7 @@ it('keeps match() apart from the conditions Eloquent groups around a scope', fun
 })->with([
     'a scope after an orWhere' => [fn () => FullTextDocument::where('views', 1)->orWhere('views', 3)->matchingAfterFirst('alpha'), [3]],
     'a scope after two orWhere' => [fn () => FullTextDocument::where('views', 1)->orWhere('views', 2)->orWhere('views', 3)->matching('alpha'), [1, 2, 3]],
-    'a global scope' => [fn () => ScopedFullTextDocument::query()->match('alpha')->where('views', 1)->orWhere('views', 3), [1]],
+    'a global scope' => [fn () => ScopedFullTextDocument::query()->match('alpha')->where('views', 2)->orWhere('views', 1), [1, 2]],
     'a scope with an orWhere of its own' => [fn () => FullTextDocument::where('id', '<', 3)->matchingEitherViews('alpha'), [1]],
     'a second search after a scope' => [fn () => FullTextDocument::where('views', 1)->orWhere('views', 3)->matchingAfterFirst('alpha')->match('delta'), [3]],
     'two searches and a global scope' => [fn () => ScopedFullTextDocument::where('views', 1)->orWhere('views', 2)->match('alpha')->match('beta'), [1, 2]],
