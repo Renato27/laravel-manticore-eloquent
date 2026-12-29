@@ -299,6 +299,6 @@ it('compares with <=> as an equality, since there is no NULL to make it differ',
     expect(featureTable()->whereNullSafeEquals('views', '10')->pluck('id')->all())->toBe([1]);
 });
 
-it('selects a star and keeps a facet selection, as asked', function () {
+it('keeps the selected columns in getWithFacets()', function () {
     expect(featureTable()->select('id')->facet('slug')->getWithFacets()['rows']->first())->not->toHaveProperty('title');
 });

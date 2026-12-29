@@ -199,7 +199,7 @@ it('asks DESC only once per table', function () {
     expect($describes)->toHaveCount(1);
 });
 
-it('leaves a raw table, an alias and an unknown table alone', function () {
+it('filters a table alias and a raw table, and lets the server refuse an unknown table', function () {
     expect(DB::connection('manticore')->table('typed_docs as t')->where('t.views', '10')->pluck('id')->all())->toBe([1])
         ->and(DB::connection('manticore')->query()->fromRaw('typed_docs')->where('views', 10)->pluck('id')->all())->toBe([1])
         ->and(fn () => DB::connection('manticore')->table('no_such_table')->where('a', '1')->get())

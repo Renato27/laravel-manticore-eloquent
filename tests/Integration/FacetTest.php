@@ -72,7 +72,7 @@ it('respects filters and a limit on the rows', function () {
     $result = facetTable()->where('year', '2021')->limit(1)->facet('category')->getWithFacets(['id']);
 
     expect($result['rows'])->toHaveCount(1)
-        ->and($result['rows']->first())->toHaveProperty('id')
+        ->and(array_keys((array) $result['rows']->first()))->toBe(['id'])
         ->and($result['facets']['category']->pluck('count(*)', 'category')->sortKeys()->all())->toEqual(['a' => 1, 'b' => 1]);
 });
 
@@ -87,6 +87,12 @@ it('works from a model', function () {
     expect($result['rows'])->toHaveCount(4)
         ->and($result['rows']->first())->toBeInstanceOf(FacetDocument::class)
         ->and($result['facets']['category'])->toHaveCount(3);
+});
+
+it('reads only the given columns from a model', function () {
+    $row = FacetDocument::query()->facet('category')->getWithFacets(['id'])['rows']->first();
+
+    expect(array_keys($row->getAttributes()))->toBe(['id']);
 });
 
 it('applies the global scopes of a model', function () {

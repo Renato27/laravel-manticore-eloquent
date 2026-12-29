@@ -686,6 +686,11 @@ it('keeps a json path intact when compiling updated columns', function () {
         ->toContain('set meta.a = ?');
 });
 
+it('refuses a JSON path with a dot in update(), instead of writing another column', function () {
+    expect(fn () => listQuery()->where('id', 1)->update(['meta->a.n' => 7]))
+        ->toThrow(InvalidArgumentException::class, 'Invalid JSON path [meta->a.n].');
+});
+
 it('leaves its own table out of filters, since Manticore rejects qualified columns', function () {
     $q = manticoreQuery('docs')
         ->where('docs.tag', 'a')
@@ -797,12 +802,16 @@ it('leaves raw filters and raw tables alone', function () {
 });
 
 it('does not change the query while compiling it', function () {
-    $query = manticoreQuery('docs')->where('docs.tag', 'a')->whereNotNull('docs.tag');
+    $query = manticoreQuery('docs')->select('docs.tag')->distinct()->groupBy('docs.views')->where('docs.tag', 'a')->whereNotNull('docs.tag');
 
     $query->toSql();
 
     expect($query->wheres)->toHaveCount(2);
     expect($query->wheres[0]['column'])->toBe('docs.tag');
+    expect($query->limit)->toBeNull()
+        ->and($query->columns)->toBe(['docs.tag'])
+        ->and($query->groups)->toBe(['docs.views'])
+        ->and($query->distinct)->toBeTrue();
 });
 
 function typedQuery(): ManticoreQueryBuilder
@@ -836,6 +845,28 @@ it('puts a filter value in its column type', function (string $column, mixed $va
     'an oversized number' => ['id', '99999999999999999999', '99999999999999999999'],
     'a word in a timestamp column' => ['seen_at', 'not a date', 'not a date'],
 ]);
+
+it('filters a string column by a float as a string', function () {
+    expect(typedQuery()->where('slug', 1.5)->getBindings())->toBe(['1.5']);
+});
+
+it('binds a float written to a string column, instead of inlining it', function () {
+    expect(listQuery()->where('id', 1)->update(['name' => 1.5]))->toBe('update `docs` set `name` = ? where `id` = ?');
+});
+
+it('writes <=> as =, which is the operator the server has', function () {
+    expect(typedQuery()->where('views', '<=>', 10)->toSql())->toBe(unlimited('select * from `docs` where `views` = ?'));
+});
+
+it('keeps the OR of orWhereBetween()', function () {
+    expect(typedQuery()->where('views', 1)->orWhereBetween('id', [1, 2])->toSql())
+        ->toBe(unlimited('select * from `docs` where `views` = ? or `id` between ? and ?'));
+});
+
+it('keeps the OR of orWhereFullText()', function () {
+    expect(manticoreQuery('docs')->where('a', 1)->orWhereFullText('title', 'x')->toSql())
+        ->toBe(unlimited('select * from `docs` where `a` = ? or MATCH(?)'));
+});
 
 it('reads a date string as a Unix integer in a timestamp column', function () {
     expect(typedQuery()->where('seen_at', '2026-01-02 00:00:00')->getBindings())->toBe([strtotime('2026-01-02 00:00:00')]);
@@ -1137,6 +1168,7 @@ it('writes a list as a tuple of numbers, so nothing else reaches the SQL', funct
 })->with([
     'a list' => ['tags', [1, '2'], '(1, 2)'],
     'what it reads back as' => ['tags', '3,4', '(3, 4)'],
+    'a zero in what it reads back as' => ['tags', '0,5', '(0, 5)'],
     'an empty value' => ['tags', '', '()'],
     'an empty list' => ['big', [], '()'],
     'an injection in a list' => ['tags', ['1) or (1=1', 2], '(1, 2)'],
@@ -1662,7 +1694,7 @@ it('leaves a subquery in whereIn() and a period in whereBetween() to Laravel', f
     $query = typedQuery()->whereIn('views', fn ($sub) => $sub->select('n')->from('other'))->whereBetween('seen_at', $period);
 
     expect($query->toSql())->toContain('`views` in (select `n` from `other`')
-        ->and($query->getBindings())->toHaveCount(2);
+        ->and(array_map(fn (DateTimeInterface $date) => $date->format('Y-m-d'), $query->getBindings()))->toBe(['2026-01-01', '2026-01-03']);
 });
 
 it('escapes the keyword operators in matchText()', function () {

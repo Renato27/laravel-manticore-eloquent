@@ -104,7 +104,7 @@ it('lists the tables', function () {
         ->and($tables['schema_a']['engine'])->toBe('rt');
 });
 
-it('changes an integer column to bigint, the one change the manual documents', function () {
+it('changes an integer column to bigint', function () {
     manticoreSchema()->create('schema_a', fn (Blueprint $table) => $table->integer('n'));
 
     manticoreSchema()->table('schema_a', fn (Blueprint $table) => $table->bigInteger('n')->change());
@@ -186,7 +186,8 @@ it('reads the rest of what the schema builder offers', function () {
 
 it('refuses the vector type of Laravel, pointing nowhere near the server', function () {
     manticoreSchema()->create('schema_a', fn (Blueprint $table) => $table->vector('v', 3));
-})->throws(Exception::class);
+})->throws(RuntimeException::class, 'This database driver does not support the vector type.')
+    ->skip(! method_exists(Blueprint::class, 'vector'), 'This Laravel has no vector().');
 
 it('takes a table whose name needs backticks, as one that starts with a digit does', function () {
     manticoreSchema()->dropIfExists('1abc');

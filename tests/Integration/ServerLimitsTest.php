@@ -68,6 +68,12 @@ it('rejects this SQL', function (string $sql) {
     'MAX of a string' => 'SELECT MAX(name) FROM limits_a',
     'MIN of a string' => 'SELECT MIN(name) FROM limits_a',
     'backticks in a join' => 'SELECT * FROM limits_a INNER JOIN limits_b ON `limits_a`.`id` = `limits_b`.`a_id`',
+    'backticks around a table and column in the select list' => 'SELECT `limits_a`.`n` FROM limits_a',
+    'backticks around a table and column in WHERE' => 'SELECT id FROM limits_a WHERE `limits_a`.`n` = 1',
+    'backticks around a table and column in ORDER BY' => 'SELECT id FROM limits_a ORDER BY `limits_a`.`n` ASC',
+    'backticks around a table and column in GROUP BY' => 'SELECT n, COUNT(*) FROM limits_a GROUP BY `limits_a`.`n`',
+    'JSON_CONTAINS, used by whereJsonContains' => "SELECT id FROM limits_a WHERE json_contains(`j`, '1', '$.\"l\"')",
+    'JSON_LENGTH, used by whereJsonLength' => "SELECT id FROM limits_a WHERE json_length(`j`, '$.\"l\"') = 2",
     'a table alias in a join' => 'SELECT * FROM limits_a AS a INNER JOIN limits_b AS b ON a.id = b.a_id',
     'a star of the other table' => 'SELECT limits_b.* FROM limits_a INNER JOIN limits_b ON limits_a.id = limits_b.a_id',
     'a named text field with its table in a join' => 'SELECT limits_a.title FROM limits_a INNER JOIN limits_b ON limits_a.id = limits_b.a_id',
@@ -132,11 +138,16 @@ it('rejects this statement', function (string $sql) {
     // https://manual.manticoresearch.com/Data_creation_and_modification/Deleting_documents
     'DELETE without WHERE' => 'DELETE FROM limits_a',
     'DELETE with LIMIT' => 'DELETE FROM limits_a WHERE id = 1 LIMIT 1',
+    'DELETE with ORDER BY' => 'DELETE FROM limits_a WHERE id = 1 ORDER BY id',
 
     // Not stated in the manual, so proved here.
     'a foreign key' => 'ALTER TABLE limits_a ADD CONSTRAINT c FOREIGN KEY (n) REFERENCES limits_b (id)',
     'a unique index' => 'CREATE UNIQUE INDEX i ON limits_a (n)',
     'an index' => 'CREATE INDEX i ON limits_a (n)',
+    'a primary key' => 'ALTER TABLE limits_a ADD PRIMARY KEY (n)',
+    'a full-text index' => 'ALTER TABLE limits_a ADD FULLTEXT i (title)',
+    'a comment' => "CREATE TABLE limits_c (n int comment 'c')",
+    'backticks around a table and column in UPDATE' => 'UPDATE limits_a SET `limits_a`.`n` = 1 WHERE id = 1',
     'a view' => 'CREATE VIEW v AS SELECT id FROM limits_a',
     'a default' => 'CREATE TABLE limits_c (n int default 1)',
     'not null' => 'CREATE TABLE limits_c (n int not null)',
@@ -263,7 +274,7 @@ it('drops the options of a float_vector_array without knn_type, which the manual
     // server takes them and keeps none: no width check, and a model, even a missing one, never runs.
     $db = DB::connection('manticore');
     $db->statement('DROP TABLE IF EXISTS limits_vectors');
-    $db->statement("CREATE TABLE limits_vectors (title text, v float_vector_array knn_dims='2' hnsw_m='32' model_name='no-such/model' from='title')");
+    $db->statement("CREATE TABLE limits_vectors (title text, v float_vector_array knn_dims='2' hnsw_similarity='l2' hnsw_m='32' model_name='no-such/model' from='title')");
 
     try {
         $db->statement("INSERT INTO limits_vectors (id, title, v) VALUES (1, 'a', [[1,2,3]]), (2, 'b', [])");

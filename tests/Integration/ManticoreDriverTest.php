@@ -379,7 +379,7 @@ it('reports indexes of a live table', function () {
     });
 });
 
-it('introspects indexes through the schema builder', function () {
+it('reports tables and columns of a live table', function () {
     $builder = DB::connection('manticore')->getSchemaBuilder();
 
     expect($builder->hasTable('it_articles_rt'))->toBeTrue();
@@ -974,7 +974,7 @@ it('leaves the query as it was after running knn() by uuid', function () {
     });
 });
 
-it('reads the vector again each time knn() by uuid runs, so it sees a change', function () {
+it('reads the vector of a knn() by uuid once for each run', function () {
     withUuidTable(function () {
         [$source] = seedUuidNeighbours();
 

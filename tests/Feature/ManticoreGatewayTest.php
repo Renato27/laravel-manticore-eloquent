@@ -257,6 +257,22 @@ it('registers the connection, the driver and the published config', function () 
         ->and(array_keys($paths)[0])->toEndWith('/config/manticore-eloquent.php');
 });
 
+it('hands the package config to the connection it registers under the configured name', function () {
+    $settings = ['host' => 'search.internal', 'port' => 19306, 'username' => 'reader', 'password' => 'secret', 'engine' => 'columnar'];
+    config(['manticore-eloquent' => ['connection' => 'search'] + $settings]);
+    (new ManticoreEloquentServiceProvider(app()))->boot();
+
+    expect(DB::connection('search')->getConfig())->toMatchArray(['driver' => 'manticore'] + $settings);
+});
+
+it('uses the configured connection name in ManticoreModel and Model::manticore()', function () {
+    config(['manticore-eloquent.connection' => 'search']);
+    (new ManticoreEloquentServiceProvider(app()))->boot();
+
+    expect((new DefaultArticle)->getConnectionName())->toBe('search')
+        ->and(GatewayCompany::manticore()->getModel()->getConnectionName())->toBe('search');
+});
+
 it('caps a query without a limit at the default_limit of the package config', function () {
     config(['manticore-eloquent.default_limit' => '25', 'database.connections.manticore' => null]);
     (new ManticoreEloquentServiceProvider(app()))->boot();

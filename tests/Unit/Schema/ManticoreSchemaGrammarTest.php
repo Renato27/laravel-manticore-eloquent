@@ -287,6 +287,13 @@ it('changes the options of a vector column with one statement each', function (s
         ->toBe(["alter table `t` modify column `v` max_input_tokens='0'", "alter table `t` modify column `v` api_timeout='30'"]);
 })->with(['floatVector', 'floatVectorArray']);
 
+it('alters each column once when a blueprint changes two', function () {
+    expect(manticoreSchemaSql('t', function (Blueprint $table) {
+        $table->bigInteger('a')->change();
+        $table->bigInteger('b')->change();
+    }))->toBe(['alter table `t` modify column `a` bigint', 'alter table `t` modify column `b` bigint']);
+});
+
 it('keeps every statement when two columns change the same option in one command, as on Laravel 10', function () {
     $connection = schemaConnection();
     $grammar = new ManticoreSchemaGrammar($connection);
