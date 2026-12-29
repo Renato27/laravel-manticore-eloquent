@@ -13,6 +13,19 @@ class FacetDocument extends ManticoreModel
     protected $guarded = [];
 
     public $timestamps = false;
+
+    public function twin()
+    {
+        return $this->hasOne(self::class, 'id', 'id');
+    }
+}
+
+class EagerFacetDocument extends FacetDocument
+{
+    protected static function booted(): void
+    {
+        static::addGlobalScope('twin', fn ($query) => $query->with('twin'));
+    }
 }
 
 function facetTable(): Builder
@@ -190,3 +203,15 @@ it('returns no rows and empty facets for a knn() by a document that does not exi
             ->and($result['facets']['kind']->all())->toBe([]);
     });
 });
+
+it('eager loads the relations of the rows it returns from a model', function (Closure $query) {
+    $rows = $query()->facet('category')->getWithFacets()['rows'];
+
+    expect($rows)->toHaveCount(4)
+        ->and($rows->every(fn (FacetDocument $row) => $row->relationLoaded('twin')))->toBeTrue()
+        ->and($query()->limit(1)->getWithFacets()['rows']->sole()->relationLoaded('twin'))->toBeTrue()
+        ->and($query()->where('year', 1999)->getWithFacets()['rows'])->toHaveCount(0);
+})->with([
+    'with()' => [fn () => FacetDocument::with('twin')],
+    'with() in a global scope' => [fn () => EagerFacetDocument::query()],
+]);

@@ -210,7 +210,12 @@ it('registers the connection, the driver and the published config', function () 
     $paths = ServiceProvider::pathsToPublish(ManticoreEloquentServiceProvider::class, 'config');
 
     expect(array_values($paths))->toBe([config_path('manticore-eloquent.php')])
-        ->and(array_keys($paths)[0])->toEndWith('/config/manticore-eloquent.php');
+        ->and(array_keys($paths)[0])->toEndWith('/config/manticore-eloquent.php')
+        ->and(array_keys($paths)[0])->toBeFile();
+});
+
+it('writes the bindings into toRawSql() on every Laravel version', function () {
+    expect(DB::connection('manticore')->table('docs')->whereRaw('views = ?', [5])->toRawSql())->toContain('where views = 5');
 });
 
 it('hands the package config to the connection it registers under the configured name', function () {

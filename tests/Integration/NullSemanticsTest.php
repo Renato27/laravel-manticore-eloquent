@@ -1,10 +1,13 @@
 <?php
 
+use Illuminate\Database\Eloquent\Casts\AsEncryptedArrayObject;
+use Illuminate\Database\Eloquent\Casts\AsEncryptedCollection;
 use Illuminate\Database\Eloquent\SoftDeletes;
 use Illuminate\Database\Query\Builder;
 use Illuminate\Database\QueryException;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use ManticoreEloquent\Eloquent\ManticoreModel;
@@ -143,6 +146,23 @@ enum NullableStatus: string
 {
     case On = 'on';
 }
+
+it('reads an empty encrypted collection and array object as null on a model', function (string $cast) {
+    config(['app.key' => 'base64:'.base64_encode(str_repeat('a', 32))]);
+
+    $model = (new class extends NullablePost {})->mergeCasts(['slug' => $cast, 'title' => $cast]);
+
+    nullTable()->insert(['id' => 3, 'views' => 1]);
+
+    $row = $model->find(3);
+
+    expect($row->slug)->toBeNull()
+        ->and($row->title)->toBeNull();
+})->with([
+    'collection' => [AsEncryptedCollection::class],
+    'array object' => [AsEncryptedArrayObject::class],
+    'collection with arguments' => [AsEncryptedCollection::class.':'.Collection::class],
+]);
 
 it('reads an empty enum and an empty encrypted value as null on a model', function () {
     config(['app.key' => 'base64:'.base64_encode(str_repeat('a', 32))]);

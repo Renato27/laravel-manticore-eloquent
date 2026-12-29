@@ -41,14 +41,22 @@ class ManticoreEloquentServiceProvider extends ServiceProvider
 
     /**
      * getWithFacets() on Eloquent, since the query builder knows nothing of scopes and models.
+     * Scopes are applied once, so that a with() they add is eager loaded, as get() does.
      *
      * @return void
      */
     protected function registerEloquentMacros(): void
     {
         EloquentBuilder::macro('getWithFacets', function (array $columns = ['*']) {
-            $result = $this->toBase()->getWithFacets($columns);
-            $result['rows'] = $this->hydrate($result['rows']->all());
+            $builder = $this->applyScopes();
+            $result = $builder->getQuery()->getWithFacets($columns);
+            $models = $builder->hydrate($result['rows']->all())->all();
+
+            if (count($models) > 0) {
+                $models = $builder->eagerLoadRelations($models);
+            }
+
+            $result['rows'] = $builder->getModel()->newCollection($models);
 
             return $result;
         });

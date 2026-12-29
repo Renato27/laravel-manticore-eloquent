@@ -4,6 +4,9 @@ namespace ManticoreEloquent\Concerns;
 
 use BackedEnum;
 use Illuminate\Database\Eloquent\Builder as EloquentBuilder;
+use Illuminate\Database\Eloquent\Casts\AsEncryptedArrayObject;
+use Illuminate\Database\Eloquent\Casts\AsEncryptedCollection;
+use Illuminate\Support\Str;
 use ManticoreEloquent\Database\ManticoreConnection;
 
 trait HasManticore
@@ -86,6 +89,10 @@ trait HasManticore
             return $this->isDateAttribute($key) || $this->isDateCastableWithCustomFormat($key);
         }
 
-        return $value === '' && ($this->isEnumCastable($key) || $this->isEncryptedCastable($key));
+        return $value === '' && ($this->isEnumCastable($key) || $this->isEncryptedCastable($key) || in_array(
+            Str::before((string) ($this->getCasts()[$key] ?? ''), ':'),
+            [AsEncryptedCollection::class, AsEncryptedArrayObject::class],
+            true
+        ));
     }
 }

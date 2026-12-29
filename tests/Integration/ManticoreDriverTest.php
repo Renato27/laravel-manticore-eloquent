@@ -687,6 +687,10 @@ it('keeps other filters, the option block and knn_dist() on knn() by uuid', func
 
         expect($rows->pluck('id')->all())->toBe([$far]);
         expect((float) $rows->first()->distance)->toBeGreaterThan(0.0);
+
+        $filteredFirst = DB::connection('manticore')->table('it_uuid_articles_rt')->where('tag', 'a')->knn('embedding', $source, 10, ['ef' => 2000]);
+
+        expect($filteredFirst->pluck('id')->all())->toBe([$far]);
     });
 });
 

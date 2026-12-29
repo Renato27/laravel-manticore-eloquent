@@ -217,7 +217,8 @@ function queryWithDefaultLimit(mixed $limit): ManticoreQueryBuilder
 it('caps a query without a limit at the default_limit of the connection', function () {
     expect(queryWithDefaultLimit(50)->toSql())->toBe('select * from `docs` limit 50')
         ->and(queryWithDefaultLimit('2000')->toSql())->toBe('select * from `docs` limit 2000 OPTION max_matches=2000')
-        ->and(queryWithDefaultLimit(50)->limit(5)->toSql())->toBe('select * from `docs` limit 5');
+        ->and(queryWithDefaultLimit(50)->limit(5)->toSql())->toBe('select * from `docs` limit 5')
+        ->and(queryWithDefaultLimit(1)->toSql())->toBe('select * from `docs` limit 1');
 });
 
 it('asks for every row when default_limit is empty', function () {
@@ -315,6 +316,10 @@ it('binds the values and then the id for a partial REPLACE', function () {
         'embedding' => new Expression('(0.1, 0.2)'),
         'price' => 10,
     ]))->toBeTrue();
+});
+
+it('sends a partial REPLACE from a raw table, whose columns it cannot look up', function () {
+    expect(expectPartialReplaceWithId(42)->fromRaw('`articles`')->replaceWhereId(42, ['tag' => 'beta']))->toBeTrue();
 });
 
 it('treats an empty replaceWhereId() as a no-op', function () {
@@ -724,6 +729,10 @@ it('writes <=> as =, which is the operator the server has', function () {
     expect(typedQuery()->where('views', '<=>', 10)->toSql())->toBe(unlimited('select * from `docs` where `views` = ?'));
 });
 
+it('writes <=> on an expression as = too', function () {
+    expect(typedQuery()->where(new Expression('views'), '<=>', 10)->toSql())->toBe(unlimited('select * from `docs` where views = ?'));
+})->skip(! method_exists(Builder::class, 'whereNullSafeEquals'), 'This Laravel has no NullSafeEquals where');
+
 it('keeps the OR of orWhereBetween()', function () {
     expect(typedQuery()->where('views', 1)->orWhereBetween('id', [1, 2])->toSql())
         ->toBe(unlimited('select * from `docs` where `views` = ? or `id` between ? and ?'));
@@ -839,11 +848,22 @@ it('puts match() first and merges the next one into it', function () {
         ->and($q->getBindings())->toBe(['(x) (y)', 1, 2]);
 });
 
+it('drops a group that held nothing but the match()', function () {
+    $q = manticoreQuery()->where(fn ($group) => $group->match('x'))->where('a', 1);
+
+    expect($q->toSql())->toBe(unlimited('select * from `companies` where MATCH(?) and `a` = ?'))
+        ->and($q->getBindings())->toBe(['x', 1]);
+});
+
 it('leaves an or match() where it is, for the server to reject', function () {
     $q = manticoreQuery()->where('a', 1)->match('x', null, 'or');
 
     expect($q->toSql())->toBe(unlimited('select * from `companies` where `a` = ? or MATCH(?)'))
         ->and($q->getBindings())->toBe([1, 'x']);
+
+    $grouped = manticoreQuery()->where(fn ($group) => $group->match('x')->orWhere('a', 1));
+
+    expect($grouped->toSql())->toBe(unlimited('select * from `companies` where (MATCH(?) or `a` = ?)'));
 });
 
 it('compiles whereFullText() to MATCH', function () {
@@ -1216,6 +1236,8 @@ it('refuses what cannot go in a numeric column before reaching the server', func
     ['id', INF],
     ['on', NAN],
     ['seen_at', -1e20],
+    ['id', 2 ** 63],
+    ['id', '9223372036854775808'],
 ]);
 
 function vectorArrayQuery(): ManticoreQueryBuilder
@@ -1518,12 +1540,13 @@ it('casts the values of a Collection in whereIn() and whereBetween()', function 
     expect($query->getBindings())->toBe([10, 20, 1, 2]);
 });
 
-it('leaves a subquery in whereIn() and a period in whereBetween() to Laravel', function () {
+it('leaves a subquery in whereIn() and a period in a between to Laravel', function () {
     $period = CarbonPeriod::create('2026-01-01', '1 day', '2026-01-03');
     $query = typedQuery()->whereIn('views', fn ($sub) => $sub->select('n')->from('other'))->whereBetween('seen_at', $period);
 
     expect($query->toSql())->toContain('`views` in (select `n` from `other`')
-        ->and(array_map(fn (DateTimeInterface $date) => $date->format('Y-m-d'), $query->getBindings()))->toBe(['2026-01-01', '2026-01-03']);
+        ->and(array_map(fn (DateTimeInterface $date) => $date->format('Y-m-d'), $query->getBindings()))->toBe(['2026-01-01', '2026-01-03'])
+        ->and(array_map(fn (DateTimeInterface $date) => $date->format('Y-m-d'), typedQuery()->havingBetween('seen_at', $period)->getBindings()))->toBe(['2026-01-01', '2026-01-03']);
 });
 
 it('escapes the keyword operators in matchText()', function () {

@@ -30,7 +30,8 @@ class ManticoreQueryBuilder extends Builder
 
     /**
      * Add a MATCH() condition in search syntax (use matchText() for user text); calls share the one
-     * MATCH() the server takes. A blank search is left unscoped, as scoping it is a syntax error.
+     * MATCH() the server takes. A blank one is left unscoped, as that is a syntax error. It rides on
+     * the first where, as Eloquent groups the wheres of a scope by their count.
      *
      * @param  string  $query
      * @param  string|null  $field
@@ -48,16 +49,46 @@ class ManticoreQueryBuilder extends Builder
         if ($boolean !== 'and') {
             $this->wheres[] = $where;
             $this->addBinding($expression, 'where');
-        } elseif (($this->wheres[0]['type'] ?? null) === 'Match') {
-            $previous = $this->wheres[0]['value'];
-            $this->wheres[0]['value'] = $previous === '' || $expression === '' ? $previous.$expression : "({$previous}) ({$expression})";
-            $this->bindings['where'][0] = $this->wheres[0]['value'];
+
+            return $this;
+        }
+
+        $this->restoreLeadingMatch();
+
+        $first = $this->wheres[0] ?? null;
+        $previous = ($first['type'] ?? null) === 'Match' ? $first['value'] : ($first['match']['value'] ?? null);
+
+        if ($previous !== null) {
+            $where['value'] = $previous === '' || $expression === '' ? $previous.$expression : "({$previous}) ({$expression})";
+            $this->bindings['where'][0] = $where['value'];
         } else {
-            array_unshift($this->wheres, $where);
             array_unshift($this->bindings['where'], $expression);
         }
 
+        if ($first === null || $first['type'] === 'Match') {
+            $this->wheres[0] = $where;
+        } else {
+            $this->wheres[0]['match'] = $where;
+        }
+
         return $this;
+    }
+
+    /**
+     * Puts a MATCH() that a scope has since grouped back on the first where, for the next to merge with.
+     *
+     * @return void
+     */
+    protected function restoreLeadingMatch(): void
+    {
+        $wheres = $this->grammar->matchFirst($this->wheres);
+
+        if (count($wheres) > count($this->wheres)) {
+            $match = array_shift($wheres);
+            $wheres[0]['match'] = $match;
+        }
+
+        $this->wheres = $wheres;
     }
 
     /**
@@ -182,6 +213,40 @@ class ManticoreQueryBuilder extends Builder
     }
 
     /**
+     * Add a "having" clause, with floats inlined as PDO quotes them. The parent gets only the given
+     * arguments, so its two-argument shortcut still applies.
+     *
+     * @param  ExpressionContract|Closure|string  $column
+     * @param  mixed  $operator
+     * @param  mixed  $value
+     * @param  string  $boolean
+     * @return static
+     */
+    public function having($column, $operator = null, $value = null, $boolean = 'and')
+    {
+        return parent::having(...array_map(fn ($argument) => $this->inlineFloat($argument), func_get_args()));
+    }
+
+    /**
+     * Add a "having between" clause, with floats inlined as in having(); a period is left to Laravel.
+     *
+     * @param  ExpressionContract|string  $column
+     * @param  iterable<mixed>  $values
+     * @param  string  $boolean
+     * @param  bool  $not
+     * @return static
+     */
+    public function havingBetween($column, iterable $values, $boolean = 'and', $not = false)
+    {
+        if (! $values instanceof CarbonPeriod && ! $values instanceof DatePeriod) {
+            $values = is_array($values) ? $values : iterator_to_array($values, false);
+            $values = array_map(fn ($value) => $this->inlineFloat($value), Arr::flatten($values));
+        }
+
+        return parent::havingBetween($column, $values, $boolean, $not);
+    }
+
+    /**
      * Insert rows, with the values in their columns' types.
      *
      * @param  array<mixed>  $values
@@ -297,6 +362,17 @@ class ManticoreQueryBuilder extends Builder
             in_array($type, ['uint', 'bigint', 'bool'], true) && filter_var($value, FILTER_VALIDATE_INT) !== false => (int) $value,
             default => $value,
         };
+    }
+
+    /**
+     * A float written into the SQL, as PDO binds it quoted; any other value as given.
+     *
+     * @param  mixed  $value
+     * @return mixed
+     */
+    protected function inlineFloat(mixed $value): mixed
+    {
+        return is_float($value) ? new Expression(var_export($value, true)) : $value;
     }
 
     /**

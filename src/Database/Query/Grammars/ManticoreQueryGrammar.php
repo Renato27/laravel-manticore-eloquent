@@ -447,13 +447,20 @@ class ManticoreQueryGrammar extends MySqlGrammar
 
     /**
      * Filter the own table by bare names, as Manticore rejects the `table`.`column` of Eloquent's
-     * qualified keys. Queries with a join are left as they are.
+     * qualified keys. The names of a query with a join are left as they are.
      *
      * @param  Builder  $query
      * @return array
      */
     protected function compileWheresToArray($query)
     {
+        $leading = $this->matchFirst($query->wheres);
+
+        if ($leading !== $query->wheres) {
+            $query = clone $query;
+            $query->wheres = $leading;
+        }
+
         if (! empty($query->joins) || ! is_string($query->from)) {
             return parent::compileWheresToArray($query);
         }
@@ -473,6 +480,46 @@ class ManticoreQueryGrammar extends MySqlGrammar
         $bare->wheres = $wheres;
 
         return parent::compileWheresToArray($bare);
+    }
+
+    /**
+     * Brings the leading MATCH out in front, as the server refuses it in the parentheses Eloquent puts
+     * around a scope. One followed by an OR stays, for the server to refuse.
+     *
+     * @param  array<int, array<string, mixed>>  $wheres
+     * @return array<int, array<string, mixed>>
+     */
+    public function matchFirst(array $wheres): array
+    {
+        $first = $wheres[0] ?? null;
+
+        if (isset($first['match'])) {
+            $match = $first['match'];
+            unset($wheres[0]['match']);
+
+            return [$match, ...$wheres];
+        }
+
+        if (($first['type'] ?? null) !== 'Nested' || $first['boolean'] !== 'and') {
+            return $wheres;
+        }
+
+        $inner = $this->matchFirst($first['query']->wheres);
+
+        if (($inner[0]['type'] ?? null) !== 'Match' || ($inner[1]['boolean'] ?? 'and') !== 'and') {
+            return $wheres;
+        }
+
+        $match = array_shift($inner);
+
+        if ($inner === []) {
+            array_shift($wheres);
+        } else {
+            $wheres[0]['query'] = clone $first['query'];
+            $wheres[0]['query']->wheres = $inner;
+        }
+
+        return [$match, ...$wheres];
     }
 
     /**

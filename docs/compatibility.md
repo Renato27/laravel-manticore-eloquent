@@ -91,6 +91,7 @@ changes it.
 | `like`, `whereLike` | [Not among the operators of `WHERE`](https://manual.manticoresearch.com/Searching/Filters), and `ServerLimitsTest` | `matchText()`, `whereRaw('REGEX(slug, ?)', ['^intro'])`, or [`REGEX()`](https://manual.manticoresearch.com/Functions/String_functions) through an alias. `ServerLimitsTest`: `WHERE` takes it uncompared only |
 | `whereColumn`, `whereBetweenColumns`, `whereValueBetween`, `whereDate`, `whereYear`, `whereMonth`, `whereDay`, `whereTime` | [A function or expression cannot be used directly in `WHERE`](https://manual.manticoresearch.com/Searching/Filters) | `whereBetween('created_at', ['2026-03-01 00:00:00', '2026-03-01 23:59:59'])` for a date, or select it with an alias and filter on the alias, as below |
 | A numeric string, such as `'5'` from a request, in `having()` or in a condition on a column of the joined table | The server rejects a quoted number there, and `ServerLimitsTest` shows it | Cast it: `(int) $value` |
+| `orHaving()`, a float in `havingNotBetween()`, or a float compared with `avg()` in `having()` | `ServerLimitsTest` | Filter the rows in PHP after `get()` |
 | `max()` or `min()` of a string | `ServerLimitsTest` | Order by it and take the first row |
 | `orWhere` next to `match()` | [`OR` with full-text matches is not supported](https://manual.manticoresearch.com/Searching/Full_text_matching/Basic_usage) | Write the alternative in the search syntax, as in `(a) \| (b)` |
 | `insertOrIgnore()` | `ServerLimitsTest` | `firstOrCreate()` or `replace()` |

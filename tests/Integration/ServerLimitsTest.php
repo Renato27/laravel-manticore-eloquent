@@ -110,6 +110,9 @@ it('rejects this SQL', function (string $sql) {
     'a quoted number on a column of the joined table' => "SELECT limits_a.id FROM limits_a INNER JOIN limits_b ON limits_a.id = limits_b.a_id WHERE limits_b.a_id = '1'",
     'a float in NOT BETWEEN' => 'SELECT id FROM limits_a WHERE f NOT BETWEEN 1.0 AND 2.0',
     'a quoted number in HAVING' => "SELECT n, COUNT(*) AS c FROM limits_a GROUP BY n HAVING c >= '1'",
+    'a float compared with avg() in HAVING' => 'SELECT name, AVG(f) AS a FROM limits_a GROUP BY name HAVING a > 2.6',
+    'OR in HAVING, used by orHaving' => 'SELECT name, COUNT(*) AS c FROM limits_a GROUP BY name HAVING c > 5 OR c < 2',
+    'a float in NOT BETWEEN in HAVING' => 'SELECT name, MAX(f) AS m FROM limits_a GROUP BY name HAVING m NOT BETWEEN 1.5 AND 2.5',
     'a quoted number on a timestamp' => "SELECT id FROM limits_a WHERE ts = '1000'",
     'a number on a string' => 'SELECT id FROM limits_a WHERE name = 1',
 ])->throws(QueryException::class);

@@ -157,6 +157,12 @@ it('searches the left table in a join', function () {
     expect(joined()->match('second')->pluck('join_b.note')->sort()->values()->all())->toBe(['y', 'z']);
 });
 
+it('searches the left table in a join from a grouped condition, as a scope leaves it', function () {
+    $rows = joined()->where(fn (Builder $query) => $query->match('second')->where('join_a.level', 5)->orWhere('join_a.level', 9));
+
+    expect($rows->pluck('join_b.note')->sort()->values()->all())->toBe(['y', 'z']);
+});
+
 it('returns clean rows from cursor()', function () {
     $row = joined()->select('join_a.id', 'join_b.note')->where('join_b.note', 'x')->cursor()->first();
 

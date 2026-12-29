@@ -247,14 +247,14 @@ it('keeps every statement when two columns change the same option in one command
         ? new Blueprint($connection, 't')
         : new Blueprint('t');
 
+    $blueprint->bigInteger('n')->change();
     changeVector($blueprint, 'a', ['knnOptions' => ['max_input_tokens' => 32]]);
     changeVector($blueprint, 'b', ['knnOptions' => ['max_input_tokens' => 64]]);
-    $blueprint->bigInteger('n')->change();
 
     expect($grammar->compileChange($blueprint, new Fluent(['name' => 'change'])))->toBe([
+        'alter table `t` modify column `n` bigint',
         "alter table `t` modify column `a` max_input_tokens='32'",
         "alter table `t` modify column `b` max_input_tokens='64'",
-        'alter table `t` modify column `n` bigint',
     ]);
 });
 

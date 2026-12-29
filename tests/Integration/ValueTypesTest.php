@@ -83,6 +83,15 @@ it('filters with floats', function () {
         ->and(typedTable()->where(fn ($q) => $q->where('score', '<', 2.5))->pluck('id')->all())->toBe([1]);
 });
 
+it('filters groups with floats, which the server takes no quoted float for', function () {
+    $slugs = fn () => typedTable()->selectRaw('slug, max(score) as m')->groupBy('slug')->orderBy('slug');
+
+    expect($slugs()->having('m', '>', 2.6)->pluck('slug')->all())->toBe(['b'])
+        ->and($slugs()->having('m', 1.5)->pluck('slug')->all())->toBe(['10'])
+        ->and($slugs()->havingBetween('m', [2.4, 5.6])->pluck('slug')->all())->toBe(['b'])
+        ->and($slugs()->havingBetween('m', collect([1.0, 2.0]))->pluck('slug')->all())->toBe(['10']);
+});
+
 it('excludes a range of a float column, which the server takes no float in NOT BETWEEN for', function (array $range) {
     typedTable()->insert(['id' => 3, 'views' => 30, 'score' => 9.5]);
 
