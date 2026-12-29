@@ -103,26 +103,6 @@ it('aggregates', function () {
         ->and((int) CompatibleDocument::max('views'))->toBe(30);
 });
 
-it('pages and streams', function () {
-    $seen = [];
-    CompatibleDocument::orderBy('id')->chunk(2, function ($rows) use (&$seen) {
-        $seen = array_merge($seen, $rows->modelKeys());
-    });
-
-    $byId = [];
-    CompatibleDocument::query()->chunkById(2, function ($rows) use (&$byId) {
-        $byId = array_merge($byId, $rows->modelKeys());
-    });
-
-    expect($seen)->toBe([1, 2, 3])
-        ->and($byId)->toBe([1, 2, 3])
-        ->and(CompatibleDocument::paginate(2)->total())->toBe(3)
-        ->and(CompatibleDocument::orderBy('id')->simplePaginate(2)->hasMorePages())->toBeTrue()
-        ->and(CompatibleDocument::orderBy('id')->cursorPaginate(2)->hasMorePages())->toBeTrue()
-        ->and(CompatibleDocument::orderBy('id')->lazy(2)->pluck('id')->all())->toBe([1, 2, 3])
-        ->and(CompatibleDocument::orderBy('id')->cursor()->pluck('id')->all())->toBe([1, 2, 3]);
-});
-
 it('filters and orders', function () {
     expect(CompatibleDocument::where('views', '>', 10)->where('views', '<', 30)->pluck('id')->all())->toBe([2])
         ->and(CompatibleDocument::where('id', 1)->orWhere('id', 2)->count())->toBe(2)

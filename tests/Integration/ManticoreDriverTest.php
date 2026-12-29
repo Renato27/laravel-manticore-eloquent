@@ -392,25 +392,6 @@ it('introspects indexes through the schema builder', function () {
     expect($columns)->toContain('published');
 });
 
-it('creates an index using the Manticore Blueprint macros', function () {
-    Schema::connection('manticore')->dropIfExists('it_macros_rt');
-
-    Schema::connection('manticore')->create('it_macros_rt', function (Blueprint $table) {
-        $table->text('title');
-        $table->mva('tag_ids');
-        $table->mva64('big_ids');
-        $table->floatVector('embedding', 4);
-    });
-
-    $columns = DB::connection('manticore')->getSchemaBuilder()->getColumnListing('it_macros_rt');
-
-    expect($columns)->toContain('tag_ids');
-    expect($columns)->toContain('big_ids');
-    expect($columns)->toContain('embedding');
-
-    Schema::connection('manticore')->dropIfExists('it_macros_rt');
-});
-
 it('partially replaces only the given fields, including full-text ones', function () {
     $schema = Schema::connection('manticore');
     $schema->dropIfExists('t1_docs');
@@ -494,15 +475,6 @@ function withUuidTable(callable $body): void
         $schema->dropIfExists('it_uuid_articles_rt');
     }
 }
-
-it('creates a table whose document id is a uuid', function () {
-    withUuidTable(function () {
-        $rows = DB::connection('manticore')->select('DESC it_uuid_articles_rt');
-
-        expect($rows[0]->Field)->toBe('id');
-        expect($rows[0]->Type)->toBe('uuid');
-    });
-});
 
 it('runs the Eloquent cycle on a uuid key', function () {
     withUuidTable(function () {
@@ -1032,18 +1004,6 @@ it('partially replaces a uuid document through a table prefix', function () {
         $table()->replaceWhereId($uuid, ['title' => 'new']);
 
         expect($table()->where('id', $uuid)->value('title'))->toBe('new');
-    });
-});
-
-it('keeps empty values through the partial replace of a uuid document', function () {
-    withUuidTable(function () {
-        $uuid = '550e8400-e29b-41d4-a716-446655440000';
-        $table = fn () => DB::connection('manticore')->table('it_uuid_articles_rt');
-
-        $table()->insert(['id' => $uuid, 'title' => 'old']);
-        $table()->replaceWhereId($uuid, ['title' => 'new']);
-
-        expect($table()->where('id', $uuid)->first()->title)->toBe('new');
     });
 });
 

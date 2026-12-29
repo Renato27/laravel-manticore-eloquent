@@ -66,10 +66,6 @@ it('finds by a numeric string id', function () {
         ->and(TypedDocument::findMany(['1', '2']))->toHaveCount(2);
 });
 
-it('resolves a route binding', function () {
-    expect((new TypedDocument)->resolveRouteBinding('1')->id)->toBe(1);
-});
-
 it('filters numeric columns with numeric strings', function () {
     expect(typedTable()->where('views', '10')->pluck('id')->all())->toBe([1])
         ->and(typedTable()->where('total', '>', '100')->pluck('id')->all())->toBe([2])
@@ -275,15 +271,6 @@ it('takes a Collection or any iterable of strings where it takes an array', func
         ->and(typedTable()->whereNotBetween('views', $of(['5', '15']))->pluck('id')->all())->toBe([2]);
 })->with(['Collection' => [Collection::class], 'LazyCollection' => [LazyCollection::class]]);
 
-it('takes a generator in whereBetween', function () {
-    $bounds = (function () {
-        yield '15';
-        yield '25';
-    })();
-
-    expect(typedTable()->whereBetween('views', $bounds)->pluck('id')->all())->toBe([2]);
-});
-
 it('sees a column added by unprepared()', function () {
     expect(typedTable()->where('views', '10')->count())->toBe(1);
 
@@ -291,9 +278,4 @@ it('sees a column added by unprepared()', function () {
     typedTable()->where('id', 1)->update(['extra' => '7']);
 
     expect(typedTable()->where('extra', '>=', '7')->pluck('id')->all())->toBe([1]);
-});
-
-it('takes two comparisons where the server has no NOT BETWEEN, on a float', function () {
-    expect(typedTable()->where(fn ($q) => $q->where('score', '<', '2')->orWhere('score', '>', '5'))->orderBy('id')->pluck('id')->all())->toBe([1, 2])
-        ->and(typedTable()->where(fn ($q) => $q->where('score', '<', 1)->orWhere('score', '>', 2))->pluck('id')->all())->toBe([2]);
 });

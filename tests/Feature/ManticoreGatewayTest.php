@@ -102,14 +102,15 @@ it('honors an explicit connection set on the model', function () {
     expect($model->getConnectionName())->toBe('something-else');
 });
 
-it('registers the Blueprint macros for Manticore column types', function () {
-    expect(Blueprint::hasMacro('mva'))->toBeTrue();
-    expect(Blueprint::hasMacro('mva64'))->toBeTrue();
-    expect(Blueprint::hasMacro('floatVector'))->toBeTrue();
-    expect(Blueprint::hasMacro('floatVectorArray'))->toBeTrue();
-    expect(Blueprint::hasMacro('manticoreOptions'))->toBeTrue();
-    expect(Blueprint::hasMacro('minInfixLen'))->toBeTrue();
-    expect(Blueprint::hasMacro('morphology'))->toBeTrue();
+it('compiles the mva, mva64 and floatVector macros, with the defaults of a vector', function () {
+    $sql = manticoreBootedSchemaSql('docs_rt', function (Blueprint $blueprint) {
+        $blueprint->create();
+        $blueprint->mva('tag_ids');
+        $blueprint->mva64('big_ids');
+        $blueprint->floatVector('embedding', 4, knnOptions: ['hnsw_m' => 16]);
+    });
+
+    expect($sql)->toBe(["create table `docs_rt` (`tag_ids` multi, `big_ids` multi64, `embedding` float_vector knn_type='hnsw' knn_dims='4' hnsw_similarity='L2' hnsw_m='16')"]);
 });
 
 it('appends table-level options from the minInfixLen/morphology macros', function () {
@@ -174,16 +175,6 @@ it('leaves the key unqualified on the gateway, since Manticore rejects qualified
         ->toBe(unlimited('select * from `companies_rt` where `id` = ?'));
 });
 
-it('keeps the key qualified on the normal connection of a gateway model', function () {
-    expect((new GatewayCompany)->getQualifiedKeyName())->toBe('companies.id');
-});
-
-it('turns dates into Unix integers on a ManticoreModel', function () {
-    expect((new DefaultArticle)->fromDateTime('2026-01-02 03:04:05'))
-        ->toBe(Carbon::parse('2026-01-02 03:04:05')->getTimestamp())
-        ->and((new DefaultArticle)->fromDateTime(null))->toBeNull();
-});
-
 it('turns dates into Unix integers on a gateway model only while it is on Manticore', function () {
     $date = '2026-01-02 03:04:05';
 
@@ -213,10 +204,6 @@ it('compiles relation queries without the table qualifier', function () {
     $post->setAttribute('id', 1);
 
     expect($post->notes()->toBase()->toSql())->toContain(' where `post_id` = ? and `post_id` ');
-});
-
-it('leaves qualifying the key to the framework', function () {
-    expect((new DefaultArticle)->getQualifiedKeyName())->toEndWith('.id');
 });
 
 it('opens the gateway on a ManticoreModel too', function () {

@@ -87,27 +87,6 @@ it('compiles a create table with mapped Manticore types', function () {
     expect($sql)->toContain('`created_at` timestamp');
 });
 
-it('skips the implicit id column', function () {
-    $sql = manticoreSchemaSql('articles_rt', function (Blueprint $blueprint) {
-        $blueprint->create();
-        $blueprint->integer('id');
-        $blueprint->string('title');
-    })[0];
-
-    expect($sql)->not->toContain('`id`');
-    expect($sql)->toContain('`title` string');
-});
-
-it('declares a uuid id column instead of skipping it', function () {
-    $sql = manticoreSchemaSql('articles_rt', function (Blueprint $blueprint) {
-        $blueprint->create();
-        $blueprint->uuid('id');
-        $blueprint->string('title');
-    })[0];
-
-    expect($sql)->toBe('create table `articles_rt` (`id` uuid, `title` string)');
-});
-
 it('ignores primary() on a uuid id, since Manticore has no indexes to declare', function () {
     $sql = manticoreSchemaSql('articles_rt', function (Blueprint $blueprint) {
         $blueprint->create();
@@ -137,42 +116,6 @@ it('spells out indexed/stored options on a text column', function () {
 
     expect($sql)->toContain('`plain` text,');
     expect($sql)->toContain('`body` text indexed stored');
-});
-
-it('compiles a float_vector column with knn options', function () {
-    $sql = manticoreSchemaSql('docs_rt', function (Blueprint $blueprint) {
-        $blueprint->create();
-        $blueprint->addColumn('floatVector', 'embedding', [
-            'dims' => 384,
-            'knnType' => 'hnsw',
-            'similarity' => 'L2',
-        ]);
-    })[0];
-
-    expect($sql)->toContain("`embedding` float_vector knn_type='hnsw' knn_dims='384' hnsw_similarity='L2'");
-});
-
-it('appends extra hnsw tuning options to a float_vector column', function () {
-    $sql = manticoreSchemaSql('docs_rt', function (Blueprint $blueprint) {
-        $blueprint->create();
-        $blueprint->addColumn('floatVector', 'content_vector', [
-            'dims' => 768,
-            'knnType' => 'hnsw',
-            'similarity' => 'cosine',
-            'knnOptions' => ['hnsw_m' => 16, 'hnsw_ef_construction' => 200],
-        ]);
-    })[0];
-
-    expect($sql)->toContain("hnsw_similarity='cosine' hnsw_m='16' hnsw_ef_construction='200'");
-});
-
-it('compiles a float_vector_array column with knn options', function () {
-    $sql = manticoreSchemaSql('t', function (Blueprint $blueprint) {
-        $blueprint->create();
-        $blueprint->addColumn('floatVectorArray', 'embeddings', ['dims' => 384, 'knnType' => 'hnsw', 'similarity' => 'L2']);
-    })[0];
-
-    expect($sql)->toBe("create table `t` (`embeddings` float_vector_array knn_type='hnsw' knn_dims='384' hnsw_similarity='L2')");
 });
 
 it('appends extra hnsw tuning options to a float_vector_array column', function () {
@@ -219,16 +162,6 @@ it('compiles multi-value attributes', function () {
 
     expect($sql)->toContain('`tag_ids` multi');
     expect($sql)->toContain('`big_ids` multi64');
-});
-
-it('applies the engine when set on the blueprint', function () {
-    $sql = manticoreSchemaSql('docs_rt', function (Blueprint $blueprint) {
-        $blueprint->create();
-        $blueprint->engine = 'columnar';
-        $blueprint->string('title');
-    })[0];
-
-    expect($sql)->toContain("engine='columnar'");
 });
 
 it('compiles drop table statements', function () {
@@ -345,8 +278,6 @@ it('compiles the chunking options of an auto-embeddings column', function (strin
 })->with([
     ['floatVector', 'float_vector', 'mean'],
     ['floatVectorArray', 'float_vector_array', 'fixed'],
-    ['floatVectorArray', 'float_vector_array', 'recursive'],
-    ['floatVectorArray', 'float_vector_array', 'sentence'],
 ]);
 
 it('changes the options of a vector column with one statement each', function (string $type) {

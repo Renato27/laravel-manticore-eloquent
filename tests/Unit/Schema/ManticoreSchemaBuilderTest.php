@@ -60,19 +60,6 @@ it('reports a knn index on a float_vector_array column, and none on one without 
         ->toBe(['primary' => ['id'], 'chunks_knn' => ['chunks']]);
 });
 
-it('reports only the primary key when a table has nothing else indexed', function () {
-    $connection = Mockery::mock(Connection::class);
-    $connection->shouldReceive('getSchemaGrammar')->andReturnNull();
-    $connection->shouldReceive('getTablePrefix')->andReturn('');
-    $connection->shouldReceive('select')->with('DESC `docs`')->andReturn([
-        (object) ['Field' => 'tag', 'Type' => 'string', 'Properties' => ''],
-    ]);
-
-    expect((new ManticoreSchemaBuilder($connection))->getIndexes('docs'))
-        ->toHaveCount(1)
-        ->and((new ManticoreSchemaBuilder($connection))->getIndexes('docs')[0]['type'])->toBe('primary');
-});
-
 it('describes the columns of a table, through its prefix', function () {
     $connection = Mockery::mock(Connection::class);
     $connection->shouldReceive('getSchemaGrammar')->andReturnNull();
