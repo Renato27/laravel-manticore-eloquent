@@ -62,6 +62,9 @@ it('rejects this SQL', function (string $sql) {
     'ORDER BY random()' => 'SELECT id FROM limits_a ORDER BY random()',
 
     // Not stated in the manual, so proved here.
+    'REGEX compared with 1 in WHERE' => "SELECT id FROM limits_a WHERE REGEX(name, '^al') = 1",
+    'COUNT DISTINCT of a string of the joined table' => 'SELECT COUNT(DISTINCT limits_b.note) FROM limits_a INNER JOIN limits_b ON limits_a.id = limits_b.a_id',
+    'a star of the left table' => 'SELECT limits_a.* FROM limits_a INNER JOIN limits_b ON limits_a.id = limits_b.a_id',
     'MAX of a string' => 'SELECT MAX(name) FROM limits_a',
     'MIN of a string' => 'SELECT MIN(name) FROM limits_a',
     'backticks in a join' => 'SELECT * FROM limits_a INNER JOIN limits_b ON `limits_a`.`id` = `limits_b`.`a_id`',
@@ -79,7 +82,6 @@ it('rejects this SQL', function (string $sql) {
     // https://manual.manticoresearch.com/Searching/Filters
     'two columns compared, used by whereColumn' => 'SELECT id FROM limits_a WHERE n > id',
     'a date function, used by whereDate' => "SELECT id FROM limits_a WHERE DATE(ts) = '2026-01-01'",
-    'REGEX in WHERE' => "SELECT id FROM limits_a WHERE REGEX(name, '^al') = 1",
     'ANY over a JSON array in WHERE' => 'SELECT id FROM limits_a WHERE ANY(x = 1 FOR x IN j.l)',
     'LENGTH in WHERE' => 'SELECT id FROM limits_a WHERE LENGTH(j.l) = 2',
 
@@ -105,6 +107,14 @@ it('rejects this SQL', function (string $sql) {
     'a quoted number on a timestamp' => "SELECT id FROM limits_a WHERE ts = '1000'",
     'a number on a string' => 'SELECT id FROM limits_a WHERE name = 1',
 ])->throws(QueryException::class);
+
+// The page of REGEX() has it return 1 on a match and 0 otherwise, and shows it in a select list only:
+// https://manual.manticoresearch.com/Functions/String_functions
+it('filters by REGEX() in WHERE when it is not compared', function () {
+    $rows = DB::connection('manticore')->select('SELECT id FROM limits_a WHERE REGEX(name, ?)', ['^al']);
+
+    expect(array_column($rows, 'id'))->toBe([1]);
+});
 
 it('rejects this statement', function (string $sql) {
     DB::connection('manticore')->statement($sql);

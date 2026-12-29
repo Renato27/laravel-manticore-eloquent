@@ -129,6 +129,12 @@ it('runs updateOrInsert() both ways', function () {
         ->and(FeaturePost::find(9)->views)->toBe(12);
 });
 
+it('changes nothing in updateOrInsert() without values when the row exists', function () {
+    expect(featureTable()->updateOrInsert(['id' => 1]))->toBeTrue()
+        ->and(FeaturePost::find(1)->views)->toBe(10)
+        ->and(FeaturePost::count())->toBe(3);
+});
+
 it('updates every match in updateOrInsert(), which cannot stop at one', function () {
     featureTable()->updateOrInsert(['slug' => 'b'], ['views' => 50]);
 

@@ -161,7 +161,7 @@ class ManticoreQueryBuilder extends Builder
      */
     public function whereBetween($column, iterable $values, $boolean = 'and', $not = false)
     {
-        // A period is left for Laravel, which takes its two ends.
+        // A period is left for Laravel, which takes its two ends, those of a DatePeriod since Laravel 12.
         if (! $values instanceof CarbonPeriod && ! $values instanceof DatePeriod) {
             $values = is_array($values) ? $values : iterator_to_array($values, false);
             $values = array_map(fn ($value) => $this->castToColumn($column, $value), Arr::flatten($values));

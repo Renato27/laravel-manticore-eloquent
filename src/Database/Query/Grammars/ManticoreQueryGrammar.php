@@ -372,6 +372,18 @@ class ManticoreQueryGrammar extends MySqlGrammar
             $aggregate['columns'] = ['*'];
         }
 
+        // With its table's name, COUNT(DISTINCT) is 0 in a join, without an error.
+        if (is_string($query->from)) {
+            $own = last(preg_split('/\s+as\s+/i', $query->from)).'.';
+            $bare = fn (array $columns) => array_map(fn ($column) => $this->selectableColumn($column, $own), $columns);
+            $aggregate['columns'] = $bare($aggregate['columns']);
+
+            if (is_array($query->distinct)) {
+                $query = clone $query;
+                $query->distinct = $bare($query->distinct);
+            }
+        }
+
         return parent::compileAggregate($query, $aggregate);
     }
 

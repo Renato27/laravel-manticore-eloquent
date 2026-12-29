@@ -77,12 +77,14 @@ it('runs a left join and finds what has no match', function () {
         ->and(joinTable()->leftJoin('join_b', 'join_a.id', '=', 'join_b.a_id')->whereNull('join_b.note')->pluck('join_a.id')->all())->toBe([3]);
 });
 
-it('counts the rows of a left join by a column too, unless distinct', function () {
+it('counts the rows of a join by a column too, unless distinct', function () {
     $query = fn () => joinTable()->leftJoin('join_b', 'join_a.id', '=', 'join_b.a_id');
 
     expect($query()->count('join_a.id'))->toBe(4)
         ->and($query()->count('join_b.note'))->toBe(4)
-        ->and($query()->distinct()->count('level'))->toBe(2);
+        ->and($query()->distinct()->count('join_a.level'))->toBe(2)
+        ->and(joined()->distinct()->count('join_a.level'))->toBe(2)
+        ->and(joined()->distinct('join_a.level')->count())->toBe(2);
 });
 
 it('keeps the left table when both have a column', function () {

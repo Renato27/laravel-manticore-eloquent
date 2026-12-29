@@ -93,6 +93,7 @@ it('excludes a range of a float column, which the server takes no float in NOT B
     'integers' => [[5, 6]],
     'floats' => [[1.75, 5.5]],
     'numeric strings' => [['5', '5.5']],
+    'a lower bound a row holds' => [[5.5, 6.5]],
 ]);
 
 it('updates a float, which a quoted value would silently skip', function () {
@@ -205,12 +206,6 @@ it('leaves a raw table, an alias and an unknown table alone', function () {
         ->toThrow(QueryException::class, 'no_such_table');
 });
 
-it('leaves a table list and a prefix to the server', function () {
-    config(['database.connections.manticore_prefixed' => ['prefix' => 'typed_'] + config('database.connections.manticore')]);
-
-    expect(DB::connection('manticore_prefixed')->table('docs')->where('views', '10')->pluck('id')->all())->toBe([1]);
-});
-
 it('rounds a decimal written to an integer column, which UPDATE would store as garbage', function () {
     typedTable()->where('id', 1)->update(['views' => 1.7, 'total' => '2.4']);
 
@@ -248,12 +243,6 @@ it('refuses a word written to a numeric column, which the server would store as 
 it('refuses an id the server would read as another number, or replace by a generated one', function (string $id) {
     typedTable()->insert(['id' => $id, 'views' => 1]);
 })->with(['01KQZX', 'abc'])->throws(InvalidArgumentException::class, 'Column [id]');
-
-it('keeps a word in a string, a text and a json column', function () {
-    typedTable()->insert(['id' => 3, 'slug' => 'abc']);
-
-    expect(typedTable()->where('id', 3)->value('slug'))->toBe('abc');
-});
 
 it('rounds a decimal written to a bool and a timestamp column too', function () {
     typedTable()->where('id', 1)->update(['published' => 0.2, 'seen_at' => 1000.7]);

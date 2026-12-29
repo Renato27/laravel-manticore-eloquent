@@ -59,14 +59,20 @@ it('runs reads, writes and schema changes through a table prefix', function () {
 it('reads its own writes through a sticky read and write connection', function () {
     $config = config('database.connections.manticore');
     config(['database.connections.split' => ['read' => ['host' => $config['host']], 'write' => ['host' => $config['host']], 'sticky' => true] + $config]);
-    $schema = Schema::connection('split');
+    // Through another connection, or creating the table would already count as a write.
+    $schema = Schema::connection('manticore');
     $schema->dropIfExists('split_docs');
     $schema->create('split_docs', fn (Blueprint $table) => $table->integer('n'));
 
     try {
-        DB::connection('split')->table('split_docs')->insert(['id' => 1, 'n' => '3']);
+        $split = DB::connection('split');
 
-        expect(DB::connection('split')->table('split_docs')->where('n', '3')->count())->toBe(1);
+        expect($split->getReadPdo())->not->toBe($split->getPdo());
+
+        $split->table('split_docs')->insert(['id' => 1, 'n' => '3']);
+
+        expect($split->getReadPdo())->toBe($split->getPdo())
+            ->and($split->table('split_docs')->where('n', '3')->count())->toBe(1);
     } finally {
         $schema->dropIfExists('split_docs');
     }

@@ -244,6 +244,11 @@ it('renders an associative option as key=value pairs', function () {
     expect($sql)->toContain('OPTION field_weights=(title=10,body=3)');
 });
 
+it('refuses an option name carrying a SQL fragment inside an option map', function () {
+    expect(fn () => manticoreQuery()->option('field_weights', ['a=1), max_matches=(1' => 3])->toSql())
+        ->toThrow(InvalidArgumentException::class, 'Invalid Manticore option name');
+});
+
 it('combines several options into a single OPTION clause', function () {
     $sql = manticoreQuery()->option('ranker', 'sph04')->maxMatches(2000)->toSql();
 
@@ -299,6 +304,10 @@ it('asks for every row when default_limit is empty', function () {
 it('refuses a default_limit that is not a positive integer', function (mixed $limit) {
     expect(fn () => queryWithDefaultLimit($limit)->toSql())->toThrow(InvalidArgumentException::class, 'default_limit');
 })->with([0, -5, 'many', '10.5', '1e3', ' 50', true, 2.5]);
+
+it('cuts a default_limit past the largest the server takes', function () {
+    expect(queryWithDefaultLimit(3000000000)->toSql())->toBe(unlimited('select * from `docs`'));
+});
 
 it('takes a default_limit written as digits, as an env value comes', function () {
     expect(queryWithDefaultLimit('75')->toSql())->toBe('select * from `docs` limit 75');
@@ -362,6 +371,11 @@ it('treats a null knn option as unset rather than zero', function () {
     $sql = manticoreQuery('docs')->knn('embedding', [0.1], 10, ['ef' => null, 'rescore' => true])->toSql();
 
     expect($sql)->toContain('knn(`embedding`, 10, (0.1), {rescore=1})');
+});
+
+it('keeps a knn option set to false', function () {
+    expect(manticoreQuery('docs')->knn('embedding', [0.1], 10, ['rescore' => false])->toSql())
+        ->toContain('knn(`embedding`, 10, (0.1), {rescore=0})');
 });
 
 it('passes a self-contained quoted literal through, the way manticore wants idf and comment', function ($value) {
@@ -722,6 +736,27 @@ it('takes its own table out of a select, an order and a group without a join', f
         ->toBe(unlimited('select * from `docs` group by `a` order by `id` asc'));
 });
 
+it('takes its own table out of an aggregate', function () {
+    $connection = mockManticoreConnection();
+    $connection->shouldReceive('getTablePrefix')->andReturn('');
+    $connection->shouldReceive('select')->once()
+        // Only Laravel 13 quotes the alias.
+        ->withArgs(fn (string $sql) => str_replace('`aggregate`', 'aggregate', $sql) === 'select sum(`views`) as aggregate from `docs`')
+        ->andReturn([(object) ['aggregate' => 2]]);
+
+    expect(queryOn($connection)->sum('docs.views'))->toBe(2);
+});
+
+it('keeps the other table of an aggregate in a join', function () {
+    $connection = mockManticoreConnection();
+    $connection->shouldReceive('getTablePrefix')->andReturn('');
+    $connection->shouldReceive('select')->once()
+        ->withArgs(fn (string $sql) => str_starts_with($sql, 'select max(other.n) as '))
+        ->andReturn([(object) ['aggregate' => 2]]);
+
+    expect(queryOn($connection)->join('other', 'docs.id', '=', 'other.x')->max('other.n'))->toBe(2);
+});
+
 it('writes a sub-select the way Manticore reads it, with no alias and no option outside', function () {
     $inner = manticoreQuery('docs')->select('id', 'a')->orderBy('a')->limit(5);
 
@@ -825,6 +860,14 @@ it('puts the values of whereIn and whereBetween in their column type', function 
         ->and(typedQuery()->whereNotIn('slug', [1])->getBindings())->toBe(['1'])
         ->and(typedQuery()->whereBetween('views', ['1', '2'])->getBindings())->toBe([1, 2]);
 });
+
+it('takes only the ends of a DatePeriod in whereBetween', function () {
+    $period = new DatePeriod(new DateTimeImmutable('2026-01-01'), new DateInterval('P1D'), new DateTimeImmutable('2026-01-04'));
+
+    $bindings = typedQuery()->whereBetween('seen_at', $period)->getBindings();
+
+    expect(array_map(fn (DateTimeInterface $date) => $date->format('Y-m-d'), $bindings))->toBe(['2026-01-01', '2026-01-04']);
+})->skip(! method_exists(Builder::class, 'resolveDatePeriodBounds'), 'This Laravel takes no DatePeriod in whereBetween().');
 
 it('leaves a filter on a raw table without looking up any type', function () {
     $connection = mockManticoreConnection();
