@@ -29,13 +29,16 @@ class ManticoreQueryBuilder extends Builder
     public array $options = [];
 
     /**
-     * Add a full-text MATCH() condition, written in Manticore's search syntax. For text typed by
-     * a user, use matchText(). Pass a $field to scope it (e.g. 'title'), or leave it null to
-     * search every field. Manticore takes one MATCH(), so several calls are combined into it.
+     * Add a MATCH() condition in search syntax (use matchText() for user text); calls share the one
+     * MATCH() the server takes. A blank search is left unscoped, as scoping it is a syntax error.
+     *
+     * @param  string  $query
+     * @param  string|null  $field
+     * @param  string  $boolean
+     * @return static
      */
     public function match(string $query, ?string $field = null, string $boolean = 'and'): static
     {
-        // A blank search in a field is a syntax error, so it goes out as it would without one.
         $expression = $field !== null && $field !== '' && $field !== '*' && trim($query) !== ''
             ? '@'.$field.' '.$query
             : $query;
@@ -47,7 +50,6 @@ class ManticoreQueryBuilder extends Builder
             $this->addBinding($expression, 'where');
         } elseif (($this->wheres[0]['type'] ?? null) === 'Match') {
             $previous = $this->wheres[0]['value'];
-            // An empty MATCH() matches everything, but "() ()" matches nothing.
             $this->wheres[0]['value'] = $previous === '' || $expression === '' ? $previous.$expression : "({$previous}) ({$expression})";
             $this->bindings['where'][0] = $this->wheres[0]['value'];
         } else {
@@ -59,23 +61,27 @@ class ManticoreQueryBuilder extends Builder
     }
 
     /**
-     * Add a full-text MATCH() condition for plain words, such as text typed by a user: nothing
-     * in it is read as search syntax.
+     * Add a MATCH() condition for plain words, such as a user's: nothing in them is read as search
+     * syntax, so MAYBE, SENTENCE, PARAGRAPH, ZONE: and ZONESPAN: are broken up too.
+     *
+     * @param  string  $text
+     * @param  string|null  $field
+     * @param  string  $boolean
+     * @return static
      */
     public function matchText(string $text, ?string $field = null, string $boolean = 'and'): static
     {
         $escaped = addcslashes($text, '\\()|-!@~"&/^$=<');
 
-        // MAYBE, SENTENCE, PARAGRAPH, ZONE: and ZONESPAN: are operators too. NEAR/n is already
-        // broken up by its escaped slash.
         return $this->match(preg_replace('/(?=MAYBE|SENTENCE|PARAGRAPH|ZONE)/', '\\\\', $escaped), $field, $boolean);
     }
 
     /**
      * Add a full-text condition on one or several fields. Manticore has it as MATCH().
      *
-     * @param  string|array  $columns
+     * @param  string|array<int, string>  $columns
      * @param  string  $value
+     * @param  array<string, mixed>  $options
      * @param  string  $boolean
      * @return static
      */
@@ -87,7 +93,8 @@ class ManticoreQueryBuilder extends Builder
     }
 
     /**
-     * Add a basic where clause, with the value in its column's type.
+     * Add a basic where clause, with the value in its column's type. <=> goes out as =, since the
+     * server does not have it and there is no NULL to make them differ.
      *
      * @param  mixed  $column
      * @param  mixed  $operator
@@ -104,7 +111,6 @@ class ManticoreQueryBuilder extends Builder
                 [$value, $operator] = [$operator, '='];
             }
 
-            // There is no NULL to make <=> differ from =, and the server does not have it.
             if ($operator === '<=>') {
                 $operator = '=';
             }
@@ -119,7 +125,7 @@ class ManticoreQueryBuilder extends Builder
      * Compare as where() does, with the value in its column's type. The parent is not called, as
      * not every supported Laravel has it.
      *
-     * @param  string  $column
+     * @param  ExpressionContract|string  $column
      * @param  mixed  $value
      * @param  string  $boolean
      * @return static
@@ -132,7 +138,7 @@ class ManticoreQueryBuilder extends Builder
     /**
      * Add a "where in" clause, with the values in their column's type.
      *
-     * @param  string  $column
+     * @param  ExpressionContract|string  $column
      * @param  mixed  $values
      * @param  string  $boolean
      * @param  bool  $not
@@ -152,22 +158,22 @@ class ManticoreQueryBuilder extends Builder
     }
 
     /**
-     * Add a "where between" clause, with the values in their column's type.
+     * Add a "where between" clause, with the values in their column's type; a period is left to
+     * Laravel. NOT BETWEEN on a float becomes two comparisons, as the server takes no float in it.
      *
-     * @param  string  $column
+     * @param  ExpressionContract|string  $column
+     * @param  iterable<mixed>  $values
      * @param  string  $boolean
      * @param  bool  $not
      * @return static
      */
     public function whereBetween($column, iterable $values, $boolean = 'and', $not = false)
     {
-        // A period is left for Laravel, which takes its two ends, those of a DatePeriod since Laravel 12.
         if (! $values instanceof CarbonPeriod && ! $values instanceof DatePeriod) {
             $values = is_array($values) ? $values : iterator_to_array($values, false);
             $values = array_map(fn ($value) => $this->castToColumn($column, $value), Arr::flatten($values));
         }
 
-        // The server takes no float in NOT BETWEEN, as ServerLimitsTest shows.
         if ($not && is_array($values) && $this->columnType($column) === 'float') {
             return $this->where(fn (self $query) => $query->where($column, '<', $values[0])->orWhere($column, '>', $values[1]), boolean: $boolean);
         }
@@ -178,6 +184,7 @@ class ManticoreQueryBuilder extends Builder
     /**
      * Insert rows, with the values in their columns' types.
      *
+     * @param  array<mixed>  $values
      * @return bool
      */
     public function insert(array $values)
@@ -188,6 +195,7 @@ class ManticoreQueryBuilder extends Builder
     /**
      * Insert a row and get its id, with the values in their columns' types.
      *
+     * @param  array<string, mixed>  $values
      * @param  string|null  $sequence
      * @return int
      */
@@ -199,6 +207,7 @@ class ManticoreQueryBuilder extends Builder
     /**
      * Update documents, with the values in their columns' types.
      *
+     * @param  array<string, mixed>  $values
      * @return int
      */
     public function update(array $values)
@@ -227,6 +236,8 @@ class ManticoreQueryBuilder extends Builder
      * Manticore's UPDATE has no LIMIT, so this updates every document that matches, where
      * Laravel stops at the first.
      *
+     * @param  array<string, mixed>  $attributes
+     * @param  array<string, mixed>|callable  $values
      * @return bool
      */
     public function updateOrInsert(array $attributes, array|callable $values = [])
@@ -247,6 +258,8 @@ class ManticoreQueryBuilder extends Builder
     /**
      * UPDATE and DELETE need a WHERE on Manticore, so a query meant for every document gets one
      * that matches them all. A UUID id only takes = and !=, so it is compared with a new UUID.
+     *
+     * @return void
      */
     protected function requireWhere(): void
     {
@@ -258,15 +271,15 @@ class ManticoreQueryBuilder extends Builder
     }
 
     /**
-     * Put a value in the type of its column. Manticore does not convert reliably: a filter takes a
-     * quoted number in some forms and rejects it in others, such as >=, IN, BETWEEN or a float,
-     * UPDATE skips it without an error, a string column drops an unquoted one, and a timestamp column
-     * misreads a quoted value. ServerLimitsTest shows each case. PDO quotes anything but an int, so
-     * a float is inlined, which is safe since it has been cast to one.
+     * Put a value in its column's type, as Manticore does not convert reliably (ServerLimitsTest):
+     * a string column gets a bool as 1 or 0, and a float is inlined, safe once cast, as PDO quotes it.
+     *
+     * @param  mixed  $column
+     * @param  mixed  $value
+     * @return mixed
      */
     protected function castToColumn(mixed $column, mixed $value): mixed
     {
-        // A string column drops an unquoted bool, so it takes the 1 or 0 MySQL would store.
         if (is_bool($value)) {
             return $this->columnType($column) === 'string' ? (string) (int) $value : $value;
         }
@@ -289,6 +302,9 @@ class ManticoreQueryBuilder extends Builder
     /**
      * A Unix integer from a date string or a number in a string. Anything else is left for
      * the server to reject.
+     *
+     * @param  string  $value
+     * @return int|string
      */
     protected function timestampFrom(string $value): int|string
     {
@@ -303,6 +319,9 @@ class ManticoreQueryBuilder extends Builder
 
     /**
      * The type of a column of this query's table, if it can be known.
+     *
+     * @param  mixed  $column
+     * @return string|null
      */
     public function columnType(mixed $column): ?string
     {
@@ -320,9 +339,8 @@ class ManticoreQueryBuilder extends Builder
     }
 
     /**
-     * Put one row in its columns' types. Manticore has no NULL to write, so a null becomes the
-     * empty value of its column, and a list goes out as a tuple, as does the "a,b" form it reads
-     * back as.
+     * Put one row in its columns' types: a null becomes the column's empty value, as there is no NULL
+     * to write, and a list goes out as a tuple, as does the "a,b" form it reads back as.
      *
      * @param  array<string, mixed>  $row
      * @return array<string, mixed>
@@ -345,11 +363,12 @@ class ManticoreQueryBuilder extends Builder
     }
 
     /**
-     * Put a value in the type of its column for writing, where Manticore does not report what it
-     * cannot store: a decimal goes in an integer column as garbage on UPDATE, a word goes in a
-     * numeric column as 0 or is skipped, an id with a word becomes another number, and invalid JSON
-     * is stored as nothing. ServerLimitsTest shows each case. A decimal rounds, as in MySQL, and
-     * the rest is refused.
+     * Cast a value for writing, as Manticore silently stores garbage instead (ServerLimitsTest):
+     * a decimal rounds, as in MySQL; a word, invalid JSON, or INF or NAN for an integer are refused.
+     *
+     * @param  string  $column
+     * @param  mixed  $value
+     * @return mixed
      *
      * @throws InvalidArgumentException
      */
@@ -366,7 +385,6 @@ class ManticoreQueryBuilder extends Builder
             $value = (int) round((float) $value);
         }
 
-        // A float left here is one no integer can hold, INF and NAN included.
         $isInvalid = $isInteger && is_float($value);
 
         if (! $isInvalid) {
@@ -388,6 +406,9 @@ class ManticoreQueryBuilder extends Builder
 
     /**
      * Whether a column holds a list of values.
+     *
+     * @param  string  $column
+     * @return bool
      */
     protected function isListColumn(string $column): bool
     {
@@ -396,6 +417,9 @@ class ManticoreQueryBuilder extends Builder
 
     /**
      * The value of a column that has none.
+     *
+     * @param  string  $column
+     * @return mixed
      */
     protected function emptyValue(string $column): mixed
     {
@@ -411,6 +435,9 @@ class ManticoreQueryBuilder extends Builder
     /**
      * Put a row, or a list of rows, in their columns' types. Once cast, a row's lists are literals,
      * and Laravel reads it as one row.
+     *
+     * @param  array<mixed>  $rows
+     * @return array<mixed>
      */
     protected function castRows(array $rows): array
     {
@@ -418,10 +445,11 @@ class ManticoreQueryBuilder extends Builder
     }
 
     /**
-     * Whether the values are a list of rows and not one row. A batch holds rows, each keyed by
-     * column names, under any keys, such as labels or UUIDs. A row may open with a list, such as a
-     * vector, so its first value cannot tell the two apart, as it does in Laravel. Any value that
-     * is not a row makes the whole a single row.
+     * Whether every value is a row, under any keys, and so the values are not one row. A row may open
+     * with a list, such as a vector, so the first value cannot tell, as it does in Laravel.
+     *
+     * @param  array<mixed>  $values
+     * @return bool
      */
     protected function isBatch(array $values): bool
     {
@@ -435,10 +463,12 @@ class ManticoreQueryBuilder extends Builder
     }
 
     /**
-     * Whether an array is the value of a column rather than a row. An array without column names
-     * cannot be a row. Named keys say nothing, since a vector may be labeled with anything, even
-     * the name of a column, so what decides is the column its key names: an array of the shape
-     * that column declares is its value.
+     * Whether an array is a column's value and not a row: it has no column names, or the shape of the
+     * column its key names, since a vector may be labeled with anything, even a column's name.
+     *
+     * @param  string  $key
+     * @param  array<mixed>  $value
+     * @return bool
      */
     protected function isColumnValue(string $key, array $value): bool
     {
@@ -450,12 +480,12 @@ class ManticoreQueryBuilder extends Builder
     }
 
     /**
-     * Insert documents or rewrite the ones that exist, as a REPLACE. It has no ON DUPLICATE KEY, as
-     * ServerLimitsTest shows, and REPLACE rewrites the whole document by id, so it cannot honor
-     * anything less.
+     * Run upsert() as a REPLACE, as there is no ON DUPLICATE KEY (ServerLimitsTest). It rewrites the
+     * whole document by id, so it must be keyed by id and write every column.
      *
-     * @param  array|string  $uniqueBy
-     * @param  array|null  $update
+     * @param  array<mixed>  $values
+     * @param  array<int, string>|string  $uniqueBy
+     * @param  array<mixed>|null  $update
      * @return int
      *
      * @throws LogicException
@@ -485,6 +515,8 @@ class ManticoreQueryBuilder extends Builder
      * Manticore's UPDATE takes values, not expressions, so this could only be a read and a write,
      * which would lose increments made in between. ServerLimitsTest shows it.
      *
+     * @param  array<string, mixed>  $columns
+     * @param  array<string, mixed>  $extra
      * @return int
      *
      * @throws LogicException
@@ -495,8 +527,10 @@ class ManticoreQueryBuilder extends Builder
     }
 
     /**
-     * See incrementEach().
+     * Always throws, for the reason in incrementEach().
      *
+     * @param  array<string, mixed>  $columns
+     * @param  array<string, mixed>  $extra
      * @return int
      *
      * @throws LogicException
@@ -510,6 +544,7 @@ class ManticoreQueryBuilder extends Builder
      * Run the select and read its facets, which come back as extra result sets. Each facet is
      * named by its alias or its field, and holds the field and a count(*).
      *
+     * @param  array<int, ExpressionContract|string>  $columns
      * @return array{rows: Collection, facets: array<string, Collection>}
      */
     public function getWithFacets(array $columns = ['*']): array
@@ -537,6 +572,10 @@ class ManticoreQueryBuilder extends Builder
 
     /**
      * Set a single Manticore query OPTION.
+     *
+     * @param  string  $key
+     * @param  mixed  $value
+     * @return static
      */
     public function option(string $key, mixed $value): static
     {
@@ -547,6 +586,9 @@ class ManticoreQueryBuilder extends Builder
 
     /**
      * Shortcut for the max_matches OPTION.
+     *
+     * @param  int  $value
+     * @return static
      */
     public function maxMatches(int $value): static
     {
@@ -554,19 +596,15 @@ class ManticoreQueryBuilder extends Builder
     }
 
     /**
-     * Add a KNN (vector) search predicate: knn(column, k, (vector) [, ef]).
-     * Manticore needs the query vector as bare float literals inside the tuple — PDO would
-     * quote bound parameters as strings, which the parser rejects — so the values are cast
-     * to float and inlined (injection-safe by construction).
-     * Pass a document id instead of a vector to find documents similar to that one, which are
-     * returned without it. Manticore itself only leaves it out when the select lists id, as
-     * ServerLimitsTest shows, so a numeric id adds `id != ?`.
-     * Pair it with selectRaw('knn_dist() as distance') to read the similarity score.
-     * The select reads that document's vector first and searches with it, as runSelect() says.
-     * toSql() shows the id. A k is not a limit: set one with limit().
+     * Add a knn() predicate on a vector, inlined as floats since the server takes no quoted ones, or
+     * on a document id, which is left out of the results. $k is not a limit: set one with limit().
      *
+     * @param  string  $column
      * @param  array<int, int|float>|int|string  $vector
+     * @param  int  $k
      * @param  int|array<string, mixed>|null  $ef
+     * @param  string  $boolean
+     * @return static
      */
     public function knn(string $column, array|int|string $vector, int $k = 10, int|array|null $ef = null, string $boolean = 'and'): static
     {
@@ -593,13 +631,17 @@ class ManticoreQueryBuilder extends Builder
     }
 
     /**
-     * Add a KNN search by text: knn(column, k, 'text' [, ef]). Manticore turns the text into a
-     * vector with the model of the column, so the column needs auto-embeddings (model_name).
-     * The text is bound, unlike knn(), where a string is a document id.
+     * Add a knn() search by text, bound and embedded by the column's model, so the column needs
+     * auto-embeddings (model_name). In knn() a string is a document id instead.
      *
      * @see https://manual.manticoresearch.com/Searching/KNN
      *
+     * @param  string  $column
+     * @param  string  $text
+     * @param  int  $k
      * @param  int|array<string, mixed>|null  $ef
+     * @param  string  $boolean
+     * @return static
      */
     public function knnText(string $column, string $text, int $k = 10, int|array|null $ef = null, string $boolean = 'and'): static
     {
@@ -617,11 +659,13 @@ class ManticoreQueryBuilder extends Builder
     }
 
     /**
-     * Add a HIGHLIGHT() column to the select. With no field it highlights every field
-     * using the query from the MATCH() in the same statement; pass a field to scope it.
-     * $options maps to Manticore's highlight settings, e.g. ['before_match' => '<b>'].
+     * Add a HIGHLIGHT() column for every field, or $field, from the statement's MATCH(). $options
+     * are Manticore's highlight settings, such as ['before_match' => '<b>'].
      *
+     * @param  string|null  $field
      * @param  array<string, mixed>  $options
+     * @param  string  $alias
+     * @return static
      */
     public function highlight(?string $field = null, array $options = [], string $alias = 'highlight'): static
     {
@@ -637,12 +681,12 @@ class ManticoreQueryBuilder extends Builder
     }
 
     /**
-     * Add a FACET clause. get() ignores the result, and getWithFacets() returns it.
+     * Add a FACET clause, read with getWithFacets(). Names go out unquoted, so only plain ones and
+     * JSON paths pass: give anything richer as DB::raw(), with its alias written inside.
      *
-     * The field goes into the SQL unquoted, so it must be a column name or a JSON path such as
-     * meta.author, and the alias a plain name (non-ASCII letters count). Anything richer, such as
-     * Manticore's `FACET category ORDER BY COUNT(*) DESC LIMIT 50`, is explicit, as in option(), with
-     * any alias written inside it: facet(DB::raw('category AS top ORDER BY COUNT(*) DESC LIMIT 50')).
+     * @param  ExpressionContract|string  $field
+     * @param  string|null  $alias
+     * @return static
      *
      * @throws InvalidArgumentException
      */
@@ -668,11 +712,11 @@ class ManticoreQueryBuilder extends Builder
     }
 
     /**
-     * REPLACE the whole document. Manticore's UPDATE only touches numeric/attribute
-     * columns, so anything involving full-text fields has to go through REPLACE.
-     * Takes a single row or a list of rows, just like insert().
+     * REPLACE whole documents, one row or a list as in insert(). It is how full-text fields change,
+     * since Manticore's UPDATE only touches attributes.
      *
      * @param  array<string, mixed>|array<int, array<string, mixed>>  $values
+     * @return bool
      */
     public function replace(array $values): bool
     {
@@ -700,16 +744,12 @@ class ManticoreQueryBuilder extends Builder
     }
 
     /**
-     * Partial REPLACE of one document: only the given fields are rewritten, the rest of
-     * the document is kept. Unlike UPDATE it can change full-text fields. Needs Manticore
-     * Buddy and every field stored; it filters by id only. On an id that does not exist
-     * it creates a document holding just the given fields. Buddy only takes numeric ids, and
-     * cannot parse some values, such as one with a backslash, or some table names. When the
-     * server rejects the statement the merge is done here instead, which is not atomic. So is
-     * a table with an auto-embeddings column, whatever its id: Buddy's partial replace keeps the
-     * old vector, while a whole REPLACE without that column has the server embed the new text.
+     * Partial REPLACE of one document by id, creating it if missing. What Buddy cannot parse, and a
+     * table with auto-embeddings (Buddy keeps the old vector), is merged here instead, not atomically.
      *
+     * @param  int|string  $id
      * @param  array<string, mixed>  $values
+     * @return bool
      *
      * @throws InvalidArgumentException
      */
@@ -738,8 +778,6 @@ class ManticoreQueryBuilder extends Builder
                 $bindings
             );
         } catch (QueryException $e) {
-            // Buddy takes neither a UUID id, nor every value or table name. Nothing was written
-            // by a statement the parser refused.
             if (! str_contains($e->getMessage(), 'P01: syntax error')) {
                 throw $e;
             }
@@ -749,11 +787,12 @@ class ManticoreQueryBuilder extends Builder
     }
 
     /**
-     * What Buddy does: read the document, overlay the given fields and
-     * REPLACE the whole of it. It has to read with SELECT *, because before Manticore 29.2.5
-     * listing a text column by name on a UUID table returns it empty.
+     * Read the document, overlay the fields and REPLACE it whole, as Buddy does. It reads SELECT *:
+     * before Manticore 29.2.5 a named text column of a UUID table comes back empty.
      *
+     * @param  int|string  $id
      * @param  array<string, mixed>  $values
+     * @return bool
      *
      * @throws RuntimeException
      */
@@ -781,6 +820,8 @@ class ManticoreQueryBuilder extends Builder
     /**
      * Whether the server fills a vector column of the table. Only a table with a vector column
      * pays for the SHOW CREATE TABLE.
+     *
+     * @return bool
      */
     protected function hasAutoEmbeddedColumns(): bool
     {
@@ -797,6 +838,7 @@ class ManticoreQueryBuilder extends Builder
      * Vector columns the server fills from another field. They must stay out of a REPLACE,
      * since Manticore refuses a value for them and regenerates them from the new text.
      *
+     * @param  string  $table
      * @return array<int, string>
      */
     protected function autoEmbeddedColumns(string $table): array
@@ -817,6 +859,9 @@ class ManticoreQueryBuilder extends Builder
      * inside it is refused rather than cast to 1.
      *
      * @param  array<int, mixed>|string  $value
+     * @param  string  $type
+     * @param  string  $column
+     * @return Expression
      *
      * @throws InvalidArgumentException
      */
@@ -870,11 +915,10 @@ class ManticoreQueryBuilder extends Builder
     }
 
     /**
-     * Run the select. A knn() by document id runs on a copy holding the vector of that document, or
-     * gives no rows when it has none. Manticore has none by UUID, and Buddy, which runs it by a
-     * numeric id, gets the limit and the facets wrong, as ServerLimitsTest shows.
+     * Run the select; a knn() by id runs on a copy with that document's vector, as the server has none
+     * by UUID, and Buddy, by a numeric id, gets limit and facets wrong (ServerLimitsTest).
      *
-     * @return array
+     * @return array<mixed>
      */
     protected function runSelect()
     {
@@ -935,8 +979,8 @@ class ManticoreQueryBuilder extends Builder
      *
      * @see https://manual.manticoresearch.com/Searching/Sub-selects
      *
-     * @param  array  $columns
-     * @return array
+     * @param  array<int, ExpressionContract|string>  $columns
+     * @return array<mixed>
      */
     protected function runPaginationCountQuery($columns = ['*'])
     {
@@ -950,10 +994,10 @@ class ManticoreQueryBuilder extends Builder
     }
 
     /**
-     * The total paginate() shows. A max_matches set by hand caps the rows a select returns, but
-     * not COUNT(*), so the total is capped too. Otherwise the last pages would come back empty.
+     * The total paginate() shows, capped by a max_matches set by hand: it caps the rows a select
+     * returns but not COUNT(*), so the last pages would come back empty.
      *
-     * @param  array  $columns
+     * @param  array<int, ExpressionContract|string>  $columns
      * @return int
      */
     public function getCountForPagination($columns = ['*'])
@@ -967,6 +1011,9 @@ class ManticoreQueryBuilder extends Builder
     /**
      * A query that counts rows one by one reads all of them, so the default_limit of the
      * connection, meant for the rows a caller reads, must not cut it short.
+     *
+     * @param  self  $query
+     * @return self
      */
     protected function everyRow(self $query): self
     {
@@ -975,6 +1022,8 @@ class ManticoreQueryBuilder extends Builder
 
     /**
      * Whether the query has a LEFT JOIN.
+     *
+     * @return bool
      */
     protected function hasLeftJoin(): bool
     {
@@ -989,6 +1038,8 @@ class ManticoreQueryBuilder extends Builder
 
     /**
      * Whether a knn() points at a document by its id.
+     *
+     * @return bool
      */
     protected function hasKnnById(): bool
     {

@@ -91,10 +91,13 @@ date without a value reads as `null`. [Compatibility](compatibility.md) has the 
 - `UPDATE` only changes attributes; use `replace()` to rewrite a full document.
 - Joins are `INNER` or `LEFT`, one per query, and sub-selects only exist in `FROM`, so `whereHas()`
   and `withCount()` do not work. See [Compatibility](compatibility.md).
+- An empty `MATCH()` matches everything, but `() ()` matches nothing, so `match()` leaves an empty search
+  out when it combines several calls.
 - Manticore Buddy runs a partial `REPLACE` and a `knn()` by document id, and only takes numeric
   ids, so the builder handles UUIDs itself. `replaceWhereId()` tries the native
   statement and, when the server cannot parse it (a UUID, a value with a backslash, a table name
-  that needs backticks), falls back to read, merge and full `REPLACE`, which is not atomic. A table with
+  that needs backticks), falls back to read, merge and full `REPLACE`, which is not atomic. The refused
+  statement wrote nothing, so the fallback starts from an untouched document. A table with
   an auto-embeddings column goes straight to that merge, leaving the column out, since the native
   statement keeps the old vector. `knn()` by any id reads the document's vector when the select runs, since
   Buddy returns a row past the `LIMIT` and, with one, no facets, which `ServerLimitsTest` shows. Its
