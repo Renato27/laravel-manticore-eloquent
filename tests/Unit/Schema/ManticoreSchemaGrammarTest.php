@@ -2,6 +2,7 @@
 
 use Illuminate\Database\Connection;
 use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Support\Fluent;
 use ManticoreEloquent\Database\Schema\ManticoreSchemaBuilder;
 use ManticoreEloquent\Database\Schema\ManticoreSchemaGrammar;
 
@@ -12,6 +13,8 @@ function schemaConnection(): Connection
 {
     $connection = Mockery::mock(Connection::class);
     $connection->shouldReceive('getConfig')->andReturnNull();
+    // Laravel 10 asks this before it compiles a changed column.
+    $connection->shouldReceive('usingNativeSchemaOperations')->andReturnTrue();
     $connection->shouldReceive('getTablePrefix')->andReturn('');
     $connection->shouldReceive('getSchemaGrammar')->andReturnUsing(
         fn () => new ManticoreSchemaGrammar($connection)
@@ -312,4 +315,94 @@ it('leaves out an id whatever its case, unless it is a uuid', function () {
         $table->bigInteger('id');
         $table->string('a');
     }))->toBe(['alter table `docs` add column `a` string']);
+});
+
+/*
+| change() on a column with auto embeddings changes its options, which the server takes one at a time.
+*/
+
+/**
+ * What floatVector() and floatVectorArray() give a column when only knnOptions is passed, since
+ * Unit tests have no macros.
+ *
+ * @param  array<string, mixed>  $attributes
+ */
+function changeVector(Blueprint $table, string $name, array $attributes = [], string $type = 'floatVector'): void
+{
+    $table->addColumn($type, $name, $attributes + ['dims' => null, 'knnType' => 'hnsw', 'similarity' => 'L2', 'knnOptions' => []])->change();
+}
+
+it('compiles the chunking options of an auto-embeddings column', function (string $type, string $sqlType, string $strategy) {
+    $sql = manticoreSchemaSql('t', function (Blueprint $table) use ($type, $strategy) {
+        $table->create();
+        $table->addColumn($type, 'v', ['knnType' => 'hnsw', 'similarity' => 'L2', 'knnOptions' => [
+            'model_name' => 'm', 'from' => 'title', 'chunk_strategy' => $strategy,
+            'max_tokens' => 64, 'overlap_tokens' => 8, 'max_chunks' => 4, 'max_input_tokens' => 128,
+        ]]);
+    });
+
+    expect($sql)->toBe(["create table `t` (`v` {$sqlType} knn_type='hnsw' hnsw_similarity='L2' model_name='m' from='title' chunk_strategy='{$strategy}' max_tokens='64' overlap_tokens='8' max_chunks='4' max_input_tokens='128')"]);
+})->with([
+    ['floatVector', 'float_vector', 'mean'],
+    ['floatVectorArray', 'float_vector_array', 'fixed'],
+    ['floatVectorArray', 'float_vector_array', 'recursive'],
+    ['floatVectorArray', 'float_vector_array', 'sentence'],
+]);
+
+it('changes the options of a vector column with one statement each', function (string $type) {
+    expect(manticoreSchemaSql('t', fn (Blueprint $table) => changeVector($table, 'v', ['knnOptions' => ['max_input_tokens' => 32]], $type)))
+        ->toBe(["alter table `t` modify column `v` max_input_tokens='32'"])
+        ->and(manticoreSchemaSql('t', fn (Blueprint $table) => changeVector($table, 'v', ['knnOptions' => ['max_input_tokens' => '0', 'api_timeout' => 30]], $type)))
+        ->toBe(["alter table `t` modify column `v` max_input_tokens='0'", "alter table `t` modify column `v` api_timeout='30'"]);
+})->with(['floatVector', 'floatVectorArray']);
+
+it('keeps every statement when two columns change the same option in one command, as on Laravel 10', function () {
+    $connection = schemaConnection();
+    $grammar = new ManticoreSchemaGrammar($connection);
+    $blueprint = (new ReflectionClass(Blueprint::class))->getConstructor()->getParameters()[0]->getName() === 'connection'
+        ? new Blueprint($connection, 't')
+        : new Blueprint('t');
+
+    changeVector($blueprint, 'a', ['knnOptions' => ['max_input_tokens' => 32]]);
+    changeVector($blueprint, 'b', ['knnOptions' => ['max_input_tokens' => 64]]);
+    $blueprint->bigInteger('n')->change();
+
+    expect($grammar->compileChange($blueprint, new Fluent(['name' => 'change'])))->toBe([
+        "alter table `t` modify column `a` max_input_tokens='32'",
+        "alter table `t` modify column `b` max_input_tokens='64'",
+        'alter table `t` modify column `n` bigint',
+    ]);
+});
+
+it('refuses a vector change() that would silently ignore what it was given', function (array $attributes) {
+    expect(fn () => manticoreSchemaSql('t', fn (Blueprint $table) => changeVector($table, 'v', $attributes)))
+        ->toThrow(LogicException::class, 'Manticore can only change the knnOptions of [v]');
+})->with([
+    'no options' => [[]],
+    'dims' => [['dims' => 384, 'knnOptions' => ['api_timeout' => 1]]],
+    'knnType' => [['knnType' => null, 'knnOptions' => ['api_timeout' => 1]]],
+    'similarity' => [['similarity' => 'cosine', 'knnOptions' => ['api_timeout' => 1]]],
+]);
+
+it('escapes backslashes and quotes in table and column options', function () {
+    $value = "a\\'b";
+    $escaped = "'a\\\\\\'b'";
+
+    expect(manticoreSchemaSql('t', function (Blueprint $table) use ($value) {
+        $table->create();
+        $table->addColumn('floatVector', 'v', ['knnOptions' => ['api_key' => $value]]);
+        // What the manticoreOptions() macro adds, which Unit tests do not register.
+        (fn () => $this->addCommand('manticoreTableOptions', ['options' => ['regexp_filter' => $value]]))->call($table);
+    }))->toBe(["create table `t` (`v` float_vector api_key={$escaped}) regexp_filter={$escaped}"])
+        ->and(manticoreSchemaSql('t', fn (Blueprint $table) => changeVector($table, 'v', ['knnOptions' => ['api_key' => $value]])))
+        ->toBe(["alter table `t` modify column `v` api_key={$escaped}"]);
+});
+
+it('escapes the type, the dimensions and the similarity of a vector column', function () {
+    $sql = manticoreSchemaSql('t', function (Blueprint $table) {
+        $table->create();
+        $table->addColumn('floatVector', 'v', ['knnType' => "a'", 'dims' => "b'", 'similarity' => "c'"]);
+    });
+
+    expect($sql)->toBe(["create table `t` (`v` float_vector knn_type='a\\'' knn_dims='b\\'' hnsw_similarity='c\\'')"]);
 });

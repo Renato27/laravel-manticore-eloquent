@@ -35,10 +35,11 @@ Constraints that come from Manticore, not from this driver:
 - **On an id that does not exist it creates a document holding only the fields you
   passed**, with defaults everywhere else, and it does not report that. Check that the
   document exists first if that matters.
-- **With a [UUID id](uuid-document-ids.md) it is not atomic.** Buddy only handles numeric ids,
-  so when Manticore rejects the statement the driver reads the document, overlays your fields
-  and rewrites all of it. A write to that document in between is lost, and vector values go
-  through their text form, which keeps about 8 significant digits.
+- **It is not atomic when Manticore cannot parse the statement:** with a
+  [UUID id](uuid-document-ids.md), since Buddy only handles numeric ones, with some values, such as
+  one holding a backslash, and on a table whose name needs backticks. The driver then reads the
+  document, overlays your fields and rewrites all of it. A write to that document in between is
+  lost, and vector values go through their text form, which keeps about 8 significant digits.
 - **On a table with an [auto embeddings](vector-search.md#searching-by-text) column it is not
   atomic either, whatever the id.** Buddy's partial replace keeps the old vector, so the driver
   rewrites the whole document as above, leaving that column out so the server embeds the new

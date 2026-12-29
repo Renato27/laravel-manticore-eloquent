@@ -55,7 +55,8 @@ class ManticoreQueryGrammar extends MySqlGrammar
      * Manticore reads a quoted third argument as text to embed, which on an auto-embeddings
      * column returns unrelated documents without any error. A select never sends this form,
      * since it runs with the vector of that document. Anything else that does gets a syntax
-     * error, and the id is validated, so it cannot carry anything but a UUID.
+     * error, and the id is validated, so it cannot carry anything but a UUID. The column of this
+     * form stays unquoted too: in backticks the server finds no rows, and reports no error.
      *
      * @param  array  $where
      */
@@ -65,7 +66,7 @@ class ManticoreQueryGrammar extends MySqlGrammar
             $column = $this->wrap($where['column']);
             $target = '('.implode(', ', array_map([$this, 'formatVectorValue'], $where['vector'])).')';
         } else {
-            if (! preg_match('/^[A-Za-z_][A-Za-z0-9_]*$/', $where['column'])) {
+            if (! preg_match('/^[A-Za-z_\x80-\xff][\w\x80-\xff]*$/', $where['column'])) {
                 throw new InvalidArgumentException("Invalid KNN column [{$where['column']}].");
             }
 
@@ -140,7 +141,7 @@ class ManticoreQueryGrammar extends MySqlGrammar
         }
 
         if ($field !== null) {
-            $args[] = "'".str_replace("'", "\\'", $field)."'";
+            $args[] = "'".addcslashes($field, "\\'")."'";
         }
 
         return 'HIGHLIGHT('.implode(', ', $args).')';
@@ -179,7 +180,7 @@ class ManticoreQueryGrammar extends MySqlGrammar
             return var_export($value, true);
         }
 
-        return "'".str_replace("'", "\\'", (string) $value)."'";
+        return "'".addcslashes((string) $value, "\\'")."'";
     }
 
     /**
@@ -282,7 +283,7 @@ class ManticoreQueryGrammar extends MySqlGrammar
             return $column;
         }
 
-        $column = preg_replace('/^(\w+\.(\w+))\s+as\s+\2$/i', '$1', $column);
+        $column = preg_replace('/^([\w\x80-\xff]+\.([\w\x80-\xff]+))\s+as\s+\2$/i', '$1', $column);
 
         return str_starts_with($column, $own) ? substr($column, strlen($own)) : $column;
     }
@@ -303,7 +304,7 @@ class ManticoreQueryGrammar extends MySqlGrammar
         }
 
         foreach ($segments as $segment) {
-            if (! preg_match('/^(\w+|\*)$/', $segment)) {
+            if (! preg_match('/^([\w\x80-\xff]+|\*)$/', $segment)) {
                 throw new InvalidArgumentException('Invalid column ['.implode('.', $segments).'].');
             }
         }
@@ -345,7 +346,7 @@ class ManticoreQueryGrammar extends MySqlGrammar
     {
         $from = parent::compileFrom($query, $table);
 
-        return $this->isSubSelect($query) ? preg_replace('/\)\s+as\s+`?\w+`?$/i', ')', $from) : $from;
+        return $this->isSubSelect($query) ? preg_replace('/\)\s+as\s+`?[\w\x80-\xff]+`?$/i', ')', $from) : $from;
     }
 
     /**
@@ -433,6 +434,26 @@ class ManticoreQueryGrammar extends MySqlGrammar
     }
 
     /**
+     * The server skips the non-ASCII bytes of an ORDER BY name and sorts by what is left, often
+     * without an error, so such a name is refused. ServerLimitsTest shows it.
+     *
+     * @param  array  $orders
+     * @return array
+     *
+     * @throws LogicException
+     */
+    protected function compileOrdersToArray(Builder $query, $orders)
+    {
+        foreach ($orders as $order) {
+            if (is_string($order['column'] ?? null) && preg_match('/[\x80-\xff]/', $order['column'])) {
+                throw new LogicException("Manticore cannot order by [{$order['column']}], since it ignores non-ASCII letters there. Select it with an ASCII alias, as in select('{$order['column']} as sort_key'), and order by that alias.");
+            }
+        }
+
+        return parent::compileOrdersToArray($query, $orders);
+    }
+
+    /**
      * A JSON path is written meta.a.b on Manticore. It cannot be quoted, so it can only hold names
      * and array indexes.
      *
@@ -443,7 +464,7 @@ class ManticoreQueryGrammar extends MySqlGrammar
      */
     protected function wrapJsonSelector($value)
     {
-        if (! preg_match('/^\w+(->\w+(\[\d+\])*)+$/', $value)) {
+        if (! preg_match('/^[\w\x80-\xff]+(->[\w\x80-\xff]+(\[\d+\])*)+$/', $value)) {
             throw new InvalidArgumentException("Invalid JSON path [{$value}].");
         }
 

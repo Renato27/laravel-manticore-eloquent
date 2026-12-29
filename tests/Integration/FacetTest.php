@@ -133,3 +133,54 @@ it('refuses a facet field that would reach the server as SQL', function () {
 it('keeps get() returning only the rows', function () {
     expect(facetTable()->facet('category')->get())->toHaveCount(4);
 });
+
+/**
+ * Create a table of near vectors, run the test body, and always drop it afterwards.
+ */
+function withFacetVectors(string $id, array $ids, Closure $body): void
+{
+    $schema = Schema::connection('manticore');
+    $schema->dropIfExists('facet_vectors');
+    $schema->create('facet_vectors', function (Blueprint $table) use ($id) {
+        if ($id === 'uuid') {
+            $table->uuid('id');
+        }
+        $table->string('category');
+        $table->floatVector('v', 2);
+    });
+
+    try {
+        DB::connection('manticore')->table('facet_vectors')->insert([
+            ['id' => $ids[0], 'category' => 'a', 'v' => [0, 0]],
+            ['id' => $ids[1], 'category' => 'b', 'v' => [0, 1]],
+            ['id' => $ids[2], 'category' => 'b', 'v' => [5, 5]],
+        ]);
+
+        $body(fn () => DB::connection('manticore')->table('facet_vectors'));
+    } finally {
+        $schema->dropIfExists('facet_vectors');
+    }
+}
+
+it('reads facets with knn() by document id', function (string $type, array $ids, mixed $source) {
+    withFacetVectors($type, $ids, function (Closure $table) use ($ids, $source) {
+        $result = $table()->knn('v', $source, k: 5)->facet('category')->getWithFacets();
+
+        expect($result['rows']->pluck('id')->all())->toBe([$ids[1], $ids[2]])
+            ->and($result['facets']['category']->pluck('count(*)', 'category')->all())->toEqual(['b' => 2]);
+    });
+})->with([
+    'a numeric id' => ['bigint', [1, 2, 3], 1],
+    'a numeric string' => ['bigint', [1, 2, 3], '1'],
+    'a uuid' => ['uuid', ['550e8400-e29b-41d4-a716-446655440000', '660e8400-e29b-41d4-a716-446655440001', '770e8400-e29b-41d4-a716-446655440002'], '550e8400-e29b-41d4-a716-446655440000'],
+]);
+
+it('returns no rows and empty facets for a knn() by a document that does not exist', function () {
+    withFacetVectors('bigint', [1, 2, 3], function (Closure $table) {
+        $result = $table()->knn('v', 99)->facet('category', 'kind')->getWithFacets();
+
+        expect($result['rows']->all())->toBe([])
+            ->and(array_keys($result['facets']))->toBe(['kind'])
+            ->and($result['facets']['kind']->all())->toBe([]);
+    });
+});

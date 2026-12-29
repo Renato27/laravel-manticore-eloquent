@@ -67,7 +67,7 @@ class ManticoreSchemaGrammar extends Grammar
         $pairs = [];
 
         foreach ($options as $key => $value) {
-            $pairs[] = $key."='".str_replace("'", "\\'", (string) $value)."'";
+            $pairs[] = $key."='".addcslashes((string) $value, "\\'")."'";
         }
 
         return implode(' ', $pairs);
@@ -113,7 +113,8 @@ class ManticoreSchemaGrammar extends Grammar
     }
 
     /**
-     * Manticore can only change a column from int to bigint.
+     * Manticore can change a column from int to bigint, and the model options of a vector column,
+     * one in each statement. The server refuses an option it cannot change.
      *
      * @see https://manual.manticoresearch.com/Updating_table_schema_and_settings
      *
@@ -125,14 +126,32 @@ class ManticoreSchemaGrammar extends Grammar
     {
         // Laravel 10 runs one command for all the changed columns, and later versions one for each.
         $columns = isset($command->column) ? [$command->column] : $blueprint->getChangedColumns();
+        $statements = [];
 
-        return array_map(function ($column) use ($blueprint) {
-            if ($column->type !== 'bigInteger') {
-                throw new LogicException("Manticore can only change a column to bigInteger, so it cannot change [{$column->name}] to [{$column->type}].");
+        foreach ($columns as $column) {
+            $alter = 'alter table '.$this->wrapTable($blueprint).' modify column '.$this->wrap($column);
+
+            if ($column->type === 'bigInteger') {
+                $statements[] = $alter.' bigint';
+
+                continue;
             }
 
-            return 'alter table '.$this->wrapTable($blueprint).' modify column '.$this->wrap($column).' bigint';
-        }, $columns);
+            if (! in_array($column->type, ['floatVector', 'floatVectorArray'], true)) {
+                throw new LogicException("Manticore can only change a column to bigInteger, or the knnOptions of a vector column, so it cannot change [{$column->name}] to [{$column->type}].");
+            }
+
+            // Anything but the options and the defaults of the macro would be ignored.
+            if (empty($column->knnOptions) || $column->dims !== null || $column->knnType !== 'hnsw' || $column->similarity !== 'L2') {
+                throw new LogicException("Manticore can only change the knnOptions of [{$column->name}], so pass at least one, and leave dims, knnType and similarity out.");
+            }
+
+            foreach ($column->knnOptions as $key => $value) {
+                $statements[] = $alter.' '.$key."='".addcslashes((string) $value, "\\'")."'";
+            }
+        }
+
+        return $statements;
     }
 
     /**
@@ -439,19 +458,19 @@ class ManticoreSchemaGrammar extends Grammar
         $parts = [$type];
 
         if (isset($column->knnType)) {
-            $parts[] = "knn_type='{$column->knnType}'";
+            $parts[] = "knn_type='".addcslashes((string) $column->knnType, "\\'")."'";
         }
 
         if (isset($column->dims)) {
-            $parts[] = "knn_dims='{$column->dims}'";
+            $parts[] = "knn_dims='".addcslashes((string) $column->dims, "\\'")."'";
         }
 
         if (isset($column->similarity)) {
-            $parts[] = "hnsw_similarity='{$column->similarity}'";
+            $parts[] = "hnsw_similarity='".addcslashes((string) $column->similarity, "\\'")."'";
         }
 
         foreach ((array) ($column->knnOptions ?? []) as $key => $value) {
-            $parts[] = $key."='".$value."'";
+            $parts[] = $key."='".addcslashes((string) $value, "\\'")."'";
         }
 
         return implode(' ', $parts);

@@ -330,3 +330,11 @@ it('writes the whole statement with table options, escaping them', function () {
 
     expect($build(fn ($table) => $table->string('a')))->toBe(["create table `docs` (`a` string) engine='rowwise'"]);
 });
+
+it('takes the defaults of the vector macros in a change() of their options', function (string $macro) {
+    $sql = manticoreBootedSchemaSql('docs_rt', function (Blueprint $blueprint) use ($macro) {
+        $blueprint->{$macro}('embedding', knnOptions: ['max_input_tokens' => 32])->change();
+    });
+
+    expect($sql)->toBe(["alter table `docs_rt` modify column `embedding` max_input_tokens='32'"]);
+})->with(['floatVector', 'floatVectorArray']);

@@ -35,13 +35,18 @@ class ManticoreConnection extends MySqlConnection
             return $this->columnTypes[$table];
         }
 
-        if (! preg_match('/^\w+$/', $table)) {
+        if (! preg_match('/^[\w\x80-\xff]+$/', $table)) {
             return [];
         }
 
         try {
-            $columns = $this->select('DESC '.$table);
+            $columns = $this->select('DESC `'.$table.'`');
         } catch (QueryException) {
+            return [];
+        }
+
+        // pretend() reads nothing, so an empty answer is not remembered.
+        if ($columns === []) {
             return [];
         }
 
@@ -73,6 +78,19 @@ class ManticoreConnection extends MySqlConnection
         }
 
         return parent::statement($query, $bindings);
+    }
+
+    /**
+     * Forget the known column types: unprepared() may run several statements.
+     *
+     * @param  string  $query
+     * @return bool
+     */
+    public function unprepared($query)
+    {
+        $this->columnTypes = [];
+
+        return parent::unprepared($query);
     }
 
     /**

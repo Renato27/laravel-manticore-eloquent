@@ -97,3 +97,32 @@ it('runs whereFullText() on one or several fields', function () {
         ->and(fullTextTable()->whereFullText(['title', 'body'], 'gamma')->pluck('id')->all())->toBe([2])
         ->and(fullTextTable()->whereFullText('title', 'alpha (beta')->pluck('id')->all())->toBe([2]);
 });
+
+// The keyword operators, which the server reads only in capitals.
+// https://manual.manticoresearch.com/Searching/Full_text_matching/Operators
+it('takes a keyword operator in matchText() as a plain word', function (string $text) {
+    fullTextTable()->insert(['id' => 4, 'title' => 'alpha beta maybe sentence paragraph zone zonespan near notnear 3 regex a']);
+
+    expect(fullTextTable()->matchText($text)->pluck('id')->all())->toBe([4])
+        ->and(fullTextTable()->matchText($text, 'title')->pluck('id')->all())->toBe([4]);
+})->with([
+    'alpha MAYBE', 'MAYBE', 'alpha_MAYBE', 'alpha,MAYBE', '-MAYBE', 'alpha SENTENCE beta', 'alpha PARAGRAPH beta',
+    'PARAGRAPH alpha', 'ZONE:alpha', 'alpha ZONESPAN:beta', 'alpha NEAR/3 beta', 'alpha NOTNEAR/3 beta', 'REGEX(/a/)',
+]);
+
+// The server takes an empty text as no search, and one of spaces as matching nothing.
+it('searches a blank text in a field as it does without one', function (string $blank, array $ids) {
+    $found = fn (Builder $query) => $query->orderBy('id')->pluck('id')->all();
+
+    expect($found(fullTextTable()->matchText($blank)))->toBe($ids)
+        ->and($found(fullTextTable()->matchText($blank, 'title')))->toBe($ids)
+        ->and($found(fullTextTable()->match($blank, 'title')))->toBe($ids);
+})->with(['empty' => ['', [1, 2, 3]], 'spaces' => ['   ', []]]);
+
+it('leaves an empty search out when it combines two', function () {
+    $ids = fn (Builder $query) => $query->orderBy('id')->pluck('id')->all();
+
+    expect($ids(fullTextTable()->matchText('')->matchText('', 'title')))->toBe([1, 2, 3])
+        ->and($ids(fullTextTable()->matchText('beta')->matchText('', 'title')))->toBe([1, 2])
+        ->and($ids(fullTextTable()->matchText('', 'title')->matchText('beta')))->toBe([1, 2]);
+});

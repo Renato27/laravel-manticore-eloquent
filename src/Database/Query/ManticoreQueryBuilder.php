@@ -2,8 +2,11 @@
 
 namespace ManticoreEloquent\Database\Query;
 
+use Carbon\CarbonPeriod;
 use Closure;
+use DatePeriod;
 use Illuminate\Contracts\Database\Query\Expression as ExpressionContract;
+use Illuminate\Contracts\Support\Arrayable;
 use Illuminate\Database\Query\Builder;
 use Illuminate\Database\Query\Expression;
 use Illuminate\Database\QueryException;
@@ -32,7 +35,8 @@ class ManticoreQueryBuilder extends Builder
      */
     public function match(string $query, ?string $field = null, string $boolean = 'and'): static
     {
-        $expression = $field !== null && $field !== '' && $field !== '*'
+        // A blank search in a field is a syntax error, so it goes out as it would without one.
+        $expression = $field !== null && $field !== '' && $field !== '*' && trim($query) !== ''
             ? '@'.$field.' '.$query
             : $query;
 
@@ -42,7 +46,9 @@ class ManticoreQueryBuilder extends Builder
             $this->wheres[] = $where;
             $this->addBinding($expression, 'where');
         } elseif (($this->wheres[0]['type'] ?? null) === 'Match') {
-            $this->wheres[0]['value'] = '('.$this->wheres[0]['value'].') ('.$expression.')';
+            $previous = $this->wheres[0]['value'];
+            // An empty MATCH() matches everything, but "() ()" matches nothing.
+            $this->wheres[0]['value'] = $previous === '' || $expression === '' ? $previous.$expression : "({$previous}) ({$expression})";
             $this->bindings['where'][0] = $this->wheres[0]['value'];
         } else {
             array_unshift($this->wheres, $where);
@@ -58,7 +64,11 @@ class ManticoreQueryBuilder extends Builder
      */
     public function matchText(string $text, ?string $field = null, string $boolean = 'and'): static
     {
-        return $this->match(addcslashes($text, '\\()|-!@~"&/^$=<'), $field, $boolean);
+        $escaped = addcslashes($text, '\\()|-!@~"&/^$=<');
+
+        // MAYBE, SENTENCE, PARAGRAPH, ZONE: and ZONESPAN: are operators too. NEAR/n is already
+        // broken up by its escaped slash.
+        return $this->match(preg_replace('/(?=MAYBE|SENTENCE|PARAGRAPH|ZONE)/', '\\\\', $escaped), $field, $boolean);
     }
 
     /**
@@ -116,6 +126,10 @@ class ManticoreQueryBuilder extends Builder
      */
     public function whereIn($column, $values, $boolean = 'and', $not = false)
     {
+        if ($values instanceof Arrayable) {
+            $values = $values->toArray();
+        }
+
         if (is_array($values)) {
             $values = array_map(fn ($value) => $this->castToColumn($column, $value), $values);
         }
@@ -133,8 +147,15 @@ class ManticoreQueryBuilder extends Builder
      */
     public function whereBetween($column, iterable $values, $boolean = 'and', $not = false)
     {
-        if (is_array($values)) {
+        // A period is left for Laravel, which takes its two ends.
+        if (! $values instanceof CarbonPeriod && ! $values instanceof DatePeriod) {
+            $values = is_array($values) ? $values : iterator_to_array($values, false);
             $values = array_map(fn ($value) => $this->castToColumn($column, $value), Arr::flatten($values));
+        }
+
+        // The server takes no float in NOT BETWEEN, as ServerLimitsTest shows.
+        if ($not && is_array($values) && $this->columnType($column) === 'float') {
+            return $this->where(fn (self $query) => $query->where($column, '<', $values[0])->orWhere($column, '>', $values[1]), boolean: $boolean);
         }
 
         return parent::whereBetween($column, $values, $boolean, $not);
@@ -270,7 +291,7 @@ class ManticoreQueryBuilder extends Builder
 
         $names = preg_split('/\s+as\s+/i', $this->from);
 
-        if (! empty($this->joins) && preg_match('/^(\w+)\.(\w+)$/', $column, $qualified)) {
+        if (! empty($this->joins) && preg_match('/^([\w\x80-\xff]+)\.([\w\x80-\xff]+)$/', $column, $qualified)) {
             return $this->connection->columnTypes($qualified[1])[$qualified[2]] ?? null;
         }
 
@@ -468,16 +489,20 @@ class ManticoreQueryBuilder extends Builder
         $query = clone $this;
         $query->columns ??= $columns;
 
-        $sets = $this->connection->selectResultSets($query->toSql(), $query->getBindings());
-
-        $rows = collect($this->processor->processSelect($this, array_shift($sets)));
-
         $names = array_map(
-            static fn (string $facet) => preg_match('/\s+as\s+([A-Za-z_][A-Za-z0-9_]*)/i', $facet, $alias)
+            static fn (string $facet) => preg_match('/\s+as\s+([A-Za-z_\x80-\xff][\w\x80-\xff]*)/i', $facet, $alias)
                 ? $alias[1]
                 : preg_split('/\s+/', trim($facet))[0],
             $this->options['__facets'] ?? []
         );
+
+        if (! $query->resolveKnnDocumentIds()) {
+            return ['rows' => collect(), 'facets' => array_combine($names, array_map(static fn () => collect(), $names))];
+        }
+
+        $sets = $this->connection->selectResultSets($query->toSql(), $query->getBindings());
+
+        $rows = collect($this->processor->processSelect($this, array_shift($sets)));
 
         return ['rows' => $rows, 'facets' => array_combine($names, array_map('collect', $sets))];
     }
@@ -509,8 +534,8 @@ class ManticoreQueryBuilder extends Builder
      * returned without it. Manticore itself only leaves it out when the select lists id, as
      * ServerLimitsTest shows, so a numeric id adds `id != ?`.
      * Pair it with selectRaw('knn_dist() as distance') to read the similarity score.
-     * Manticore has no KNN by UUID, so with a UUID id the select reads that document's vector
-     * first and searches with it, leaving the document out of the results. toSql() shows the id.
+     * The select reads that document's vector first and searches with it, as runSelect() says.
+     * toSql() shows the id. A k is not a limit: set one with limit().
      *
      * @param  array<int, int|float>|int|string  $vector
      * @param  int|array<string, mixed>|null  $ef
@@ -587,9 +612,9 @@ class ManticoreQueryBuilder extends Builder
      * Add a FACET clause. get() ignores the result, and getWithFacets() returns it.
      *
      * The field goes into the SQL unquoted, so it must be a column name or a JSON path such as
-     * meta.author, and the alias a plain name. Anything richer, such as Manticore's
-     * `FACET category ORDER BY COUNT(*) DESC LIMIT 50`, is explicit, as in option(), with any
-     * alias written inside it: facet(DB::raw('category AS top ORDER BY COUNT(*) DESC LIMIT 50')).
+     * meta.author, and the alias a plain name (non-ASCII letters count). Anything richer, such as
+     * Manticore's `FACET category ORDER BY COUNT(*) DESC LIMIT 50`, is explicit, as in option(), with
+     * any alias written inside it: facet(DB::raw('category AS top ORDER BY COUNT(*) DESC LIMIT 50')).
      *
      * @throws InvalidArgumentException
      */
@@ -601,11 +626,11 @@ class ManticoreQueryBuilder extends Builder
             }
 
             $field = (string) $field->getValue($this->grammar);
-        } elseif (! preg_match('/^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*$/', $field)) {
+        } elseif (! preg_match('/^[A-Za-z_\x80-\xff][\w\x80-\xff]*(\.[A-Za-z_\x80-\xff][\w\x80-\xff]*)*$/', $field)) {
             throw new InvalidArgumentException("Invalid facet field [{$field}]. Pass DB::raw() for a facet expression.");
         }
 
-        if ($alias !== null && $alias !== '' && ! preg_match('/^[A-Za-z_][A-Za-z0-9_]*$/', $alias)) {
+        if ($alias !== null && $alias !== '' && ! preg_match('/^[A-Za-z_\x80-\xff][\w\x80-\xff]*$/', $alias)) {
             throw new InvalidArgumentException("Invalid facet alias [{$alias}].");
         }
 
@@ -650,8 +675,9 @@ class ManticoreQueryBuilder extends Builder
      * Partial REPLACE of one document: only the given fields are rewritten, the rest of
      * the document is kept. Unlike UPDATE it can change full-text fields. Needs Manticore
      * Buddy and every field stored; it filters by id only. On an id that does not exist
-     * it creates a document holding just the given fields. Buddy only takes numeric ids, so
-     * when the server rejects a UUID the merge is done here instead, which is not atomic. So is
+     * it creates a document holding just the given fields. Buddy only takes numeric ids, and
+     * cannot parse some values, such as one with a backslash, or some table names. When the
+     * server rejects the statement the merge is done here instead, which is not atomic. So is
      * a table with an auto-embeddings column, whatever its id: Buddy's partial replace keeps the
      * old vector, while a whole REPLACE without that column has the server embed the new text.
      *
@@ -684,7 +710,9 @@ class ManticoreQueryBuilder extends Builder
                 $bindings
             );
         } catch (QueryException $e) {
-            if (! is_string($id) || ! str_contains($e->getMessage(), 'unexpected SET, expecting VALUES')) {
+            // Buddy takes neither a UUID id, nor every value or table name. Nothing was written
+            // by a statement the parser refused.
+            if (! str_contains($e->getMessage(), 'P01: syntax error')) {
                 throw $e;
             }
         }
@@ -693,7 +721,7 @@ class ManticoreQueryBuilder extends Builder
     }
 
     /**
-     * What Buddy does for a numeric id: read the document, overlay the given fields and
+     * What Buddy does: read the document, overlay the given fields and
      * REPLACE the whole of it. It has to read with SELECT *, because before Manticore 29.2.5
      * listing a text column by name on a UUID table returns it empty.
      *
@@ -705,7 +733,7 @@ class ManticoreQueryBuilder extends Builder
     {
         $table = $this->connection->getTablePrefix().$this->from;
 
-        foreach ($this->connection->select('DESC '.$table) as $field) {
+        foreach ($this->connection->select('DESC `'.$table.'`') as $field) {
             if ($field->Type === 'text' && ! str_contains($field->Properties, 'stored')) {
                 throw new RuntimeException(
                     "Cannot partially replace a document in [{$table}]: text field [{$field->Field}] is not stored."
@@ -745,10 +773,10 @@ class ManticoreQueryBuilder extends Builder
      */
     protected function autoEmbeddedColumns(string $table): array
     {
-        $definition = (array) ($this->connection->select('SHOW CREATE TABLE '.$table)[0] ?? []);
+        $definition = (array) ($this->connection->select('SHOW CREATE TABLE `'.$table.'`')[0] ?? []);
 
         preg_match_all(
-            '/^\s*`?(\w+)`?\s+float_vector(?:_array)?\b.*\bmodel_name\s*=/im',
+            '/^\s*`?([\w\x80-\xff]+)`?\s+float_vector(?:_array)?\b.*\bmodel_name\s*=/im',
             $definition['Create Table'] ?? '',
             $matches
         );
@@ -814,14 +842,15 @@ class ManticoreQueryBuilder extends Builder
     }
 
     /**
-     * Run the select. A knn() by UUID runs on a copy holding the vector of that document, or gives
-     * no rows when it has none.
+     * Run the select. A knn() by document id runs on a copy holding the vector of that document, or
+     * gives no rows when it has none. Manticore has none by UUID, and Buddy, which runs it by a
+     * numeric id, gets the limit and the facets wrong, as ServerLimitsTest shows.
      *
      * @return array
      */
     protected function runSelect()
     {
-        if (! $this->hasKnnByUuid()) {
+        if (! $this->hasKnnById()) {
             return parent::runSelect();
         }
 
@@ -841,23 +870,23 @@ class ManticoreQueryBuilder extends Builder
     }
 
     /**
-     * Get a lazy collection for the given query, as runSelect() does for a knn() by UUID.
+     * Get a lazy collection for the given query, as runSelect() does for a knn() by document id.
      *
      * @return LazyCollection
      */
     public function cursor()
     {
+        if ($this->hasKnnById()) {
+            $query = clone $this;
+
+            return $query->resolveKnnDocumentIds() ? $query->cursor() : LazyCollection::empty();
+        }
+
         if (! empty($this->joins)) {
             return parent::cursor()->map(fn ($row) => $this->processor->processSelect($this, [$row])[0]);
         }
 
-        if (! $this->hasKnnByUuid()) {
-            return parent::cursor();
-        }
-
-        $query = clone $this;
-
-        return $query->resolveKnnDocumentIds() ? $query->cursor() : LazyCollection::empty();
+        return parent::cursor();
     }
 
     /**
@@ -931,12 +960,12 @@ class ManticoreQueryBuilder extends Builder
     }
 
     /**
-     * Whether a knn() points at a document by UUID, which Manticore cannot do.
+     * Whether a knn() points at a document by its id.
      */
-    protected function hasKnnByUuid(): bool
+    protected function hasKnnById(): bool
     {
         foreach ($this->wheres as $where) {
-            if ($where['type'] === 'Knn' && is_string($where['vector']) && is_string(DocumentId::normalize($where['vector']))) {
+            if ($where['type'] === 'Knn' && ! is_array($where['vector'])) {
                 return true;
             }
         }
@@ -945,23 +974,19 @@ class ManticoreQueryBuilder extends Builder
     }
 
     /**
-     * Swap each knn() by UUID for the vector of that document, and leave the document out of
-     * the results, which is what Manticore does for a numeric id.
+     * Swap each knn() by id for the vector of that document, and leave the document out of
+     * the results, as knn() already does for a numeric id.
      *
      * @return bool False when a document does not exist or has no vector.
      */
     protected function resolveKnnDocumentIds(): bool
     {
         foreach ($this->wheres as $index => $where) {
-            if ($where['type'] !== 'Knn' || ! is_string($where['vector'])) {
+            if ($where['type'] !== 'Knn' || is_array($where['vector'])) {
                 continue;
             }
 
             $id = DocumentId::normalize($where['vector']);
-
-            if (! is_string($id)) {
-                continue;
-            }
 
             $vector = $this->newQuery()->from($this->from)->where('id', $id)->value($where['column']);
 
@@ -970,7 +995,10 @@ class ManticoreQueryBuilder extends Builder
             }
 
             $this->wheres[$index]['vector'] = array_map('floatval', explode(',', $vector));
-            $this->where('id', '!=', $id);
+
+            if (is_string($id)) {
+                $this->where('id', '!=', $id);
+            }
         }
 
         return true;

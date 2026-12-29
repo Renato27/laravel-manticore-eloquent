@@ -60,10 +60,12 @@ beforeEach(function () {
     });
 });
 
-afterAll(function () {
+// Not afterAll(), which runs once the application is gone, so it could drop nothing.
+afterEach(function () {
     try {
         Schema::connection('manticore')->dropIfExists('it_articles_rt');
     } catch (Throwable) {
+        // Nothing to clean up when the server is not reachable.
     }
 });
 
@@ -1066,3 +1068,64 @@ it('takes the JSON literal null, which decodes to nothing without being invalid'
         expect($table()->count())->toBe(1);
     });
 });
+
+it('partially replaces a numeric document with a value Buddy cannot parse, keeping every other field', function () {
+    $schema = Schema::connection('manticore');
+    $schema->dropIfExists('it_merge');
+    $schema->create('it_merge', function (Blueprint $table) {
+        $table->text('title');
+        $table->string('slug');
+        $table->integer('n');
+        $table->bigInteger('big');
+        $table->float('small');
+        $table->float('long');
+        $table->boolean('flag');
+        $table->json('meta');
+        $table->mva('tags');
+        $table->mva64('big_tags');
+        $table->floatVector('vec', 2);
+        $table->timestamp('seen_at');
+    });
+
+    try {
+        $table = fn () => DB::connection('manticore')->table('it_merge');
+        $row = [
+            'title' => 'old', 'slug' => "it's", 'n' => 4294967295, 'big' => 9007199254740993,
+            'small' => 0.0000001, 'long' => 1234.56789, 'flag' => true, 'meta' => '{"k":"a \\\\ \"b\" é","n":[1,2]}',
+            'tags' => [3, 1], 'big_tags' => [9007199254740993], 'vec' => [0.1, 0.0000001], 'seen_at' => 1000,
+        ];
+        $table()->insert([['id' => 1] + $row, ['id' => 2] + $row]);
+
+        // Buddy takes the plain value, and the backslash makes the driver merge instead.
+        $table()->replaceWhereId(2, ['title' => 'plain']);
+        expect($table()->replaceWhereId(1, ['title' => 'a \\ b']))->toBeTrue();
+
+        $merged = (array) $table()->where('id', 1)->first();
+        $buddy = (array) $table()->where('id', 2)->first();
+
+        expect($merged['title'])->toBe('a \\ b')
+            ->and(array_diff_key($merged, ['id' => 0, 'title' => 0]))->toBe(array_diff_key($buddy, ['id' => 0, 'title' => 0]))
+            ->and($merged['big'])->toBe(9007199254740993)
+            ->and($merged['big_tags'])->toBe('9007199254740993')
+            ->and($merged['tags'])->toBe('1,3')
+            ->and($merged['meta'])->toBe($row['meta']);
+    } finally {
+        $schema->dropIfExists('it_merge');
+    }
+});
+
+it('highlights with markers that hold quotes and backslashes', function (string $marker) {
+    $articles = DB::connection('manticore')->table('it_articles_rt');
+    $articles->insert(['id' => 1, 'title' => 'alpha beta']);
+
+    $row = $articles->match('alpha')->highlight('title', ['before_match' => $marker, 'after_match' => $marker])->first();
+
+    expect($row->highlight)->toBe($marker.'alpha'.$marker.' beta');
+})->with(['\\', "\\'", '<a title="it\'s">', 'x\\y?']);
+
+it('takes a highlight field with a quote or a backslash as a name, not as SQL', function (string $field) {
+    $articles = DB::connection('manticore')->table('it_articles_rt');
+    $articles->insert(['id' => 1, 'title' => 'alpha']);
+
+    expect($articles->match('alpha')->highlight($field)->pluck('id')->all())->toBe([1]);
+})->with(['title\\', "title\\'"]);

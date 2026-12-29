@@ -1,6 +1,9 @@
 <?php
 
+use Illuminate\Database\QueryException;
+use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 
 /**
  * Downloads an embedding model, so phpunit.xml leaves its group out of a normal run. Run it with:
@@ -123,5 +126,91 @@ it('keeps the old vector on a partial REPLACE, which the manual does not cover',
         expect($nearest())->toBe([1, 2]);
     } finally {
         $db->statement('DROP TABLE IF EXISTS it_embedded_raw');
+    }
+})->group('embeddings');
+
+it('regenerates the vector of a column named in non-ASCII letters on a partial replace', function () {
+    if (! supportsNonAsciiNames()) {
+        $this->markTestSkipped('Non-ASCII names need a newer Manticore.');
+    }
+
+    $db = DB::connection('manticore');
+    $db->statement('DROP TABLE IF EXISTS it_embedded_names');
+    $db->statement(
+        "CREATE TABLE it_embedded_names (title text, вектор float_vector knn_type='hnsw' "
+        ."hnsw_similarity='l2' model_name='sentence-transformers/all-MiniLM-L6-v2' from='title')"
+    );
+
+    try {
+        $table = fn () => $db->table('it_embedded_names');
+        $table()->insert([['id' => 1, 'title' => 'yellow bag'], ['id' => 2, 'title' => 'quantum mechanics course']]);
+
+        $table()->replaceWhereId(1, ['title' => 'quantum mechanics course']);
+
+        // The same vector as a new document with that text.
+        expect($table()->where('id', 1)->value('title'))->toBe('quantum mechanics course')
+            ->and($table()->where('id', 1)->value('вектор'))->toBe($table()->where('id', 2)->value('вектор'));
+    } finally {
+        $db->statement('DROP TABLE IF EXISTS it_embedded_names');
+    }
+})->group('embeddings');
+
+it('changes max_input_tokens with change(), and leaves the existing vectors alone', function () {
+    // https://manual.manticoresearch.com/Updating_table_schema_and_settings
+    if (! supportsFloatVectorArray()) {
+        $this->markTestSkipped('max_input_tokens needs a newer Manticore.');
+    }
+
+    $db = DB::connection('manticore');
+    $schema = Schema::connection('manticore');
+    $schema->dropIfExists('it_embedded_change');
+    $schema->create('it_embedded_change', function (Blueprint $table) {
+        $table->text('title');
+        $table->floatVector('vec', knnOptions: ['model_name' => 'sentence-transformers/all-MiniLM-L6-v2', 'from' => 'title']);
+    });
+
+    try {
+        // Well over 32 tokens, so the cap changes the vector.
+        $text = str_repeat('The office kitchen has a new coffee machine. ', 5)
+            .str_repeat('Rotate the TLS certificate of every server once a year. ', 5);
+        $vector = function (int $id) use ($db, $text) {
+            if ($db->table('it_embedded_change')->where('id', $id)->doesntExist()) {
+                $db->table('it_embedded_change')->insert(['id' => $id, 'title' => $text]);
+            }
+
+            return $db->table('it_embedded_change')->where('id', $id)->value('vec');
+        };
+        $change = fn (string $cap) => $schema->table('it_embedded_change', function (Blueprint $table) use ($cap) {
+            $table->floatVector('vec', knnOptions: ['max_input_tokens' => $cap])->change();
+        });
+        $definition = fn () => $db->select('SHOW CREATE TABLE it_embedded_change')[0]->{'Create Table'};
+        $old = $vector(1);
+
+        $change('32');
+
+        expect($definition())->toContain("max_input_tokens='32'")
+            ->and($vector(1))->toBe($old)
+            ->and($vector(2))->not->toBe($old);
+
+        // '0' goes back to the limit of the model.
+        $change('0');
+
+        expect($vector(3))->toBe($old);
+
+        // One option in each statement, and no chunking, model or index option.
+        foreach ([
+            "max_input_tokens='32' api_timeout='30'",
+            "chunk_strategy='mean'",
+            "max_tokens='16'",
+            "overlap_tokens='4'",
+            "max_chunks='2'",
+            "model_name='sentence-transformers/all-MiniLM-L12-v2'",
+            "hnsw_m='32'",
+        ] as $option) {
+            expect(fn () => $db->statement("ALTER TABLE it_embedded_change MODIFY COLUMN vec {$option}"))
+                ->toThrow(QueryException::class, 'syntax error');
+        }
+    } finally {
+        $schema->dropIfExists('it_embedded_change');
     }
 })->group('embeddings');

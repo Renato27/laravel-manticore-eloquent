@@ -4,8 +4,10 @@ use Carbon\CarbonPeriod;
 use Illuminate\Database\Query\Builder;
 use Illuminate\Database\QueryException;
 use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
+use Illuminate\Support\LazyCollection;
 use ManticoreEloquent\Eloquent\ManticoreModel;
 
 /**
@@ -84,6 +86,18 @@ it('filters with floats', function () {
         ->and(typedTable()->whereBetween('score', [1.0, 2.0])->pluck('id')->all())->toBe([1])
         ->and(typedTable()->where(fn ($q) => $q->where('score', '<', 2.5))->pluck('id')->all())->toBe([1]);
 });
+
+it('excludes a range of a float column, which the server takes no float in NOT BETWEEN for', function (array $range) {
+    typedTable()->insert(['id' => 3, 'views' => 30, 'score' => 9.5]);
+
+    expect(typedTable()->whereNotBetween('score', $range)->orderBy('id')->pluck('id')->all())->toBe([1, 3])
+        ->and(typedTable()->where('views', '>', 10)->whereNotBetween('score', $range)->pluck('id')->all())->toBe([3])
+        ->and(typedTable()->where('id', 2)->orWhereNotBetween('score', $range)->count())->toBe(3);
+})->with([
+    'integers' => [[5, 6]],
+    'floats' => [[1.75, 5.5]],
+    'numeric strings' => [['5', '5.5']],
+]);
 
 it('updates a float, which a quoted value would silently skip', function () {
     typedTable()->where('id', 1)->update(['score' => 3.25]);
@@ -242,4 +256,44 @@ it('rounds a decimal written to a bool and a timestamp column too', function () 
 
     expect((int) typedTable()->where('id', 1)->value('published'))->toBe(0)
         ->and((int) typedTable()->where('id', 1)->value('seen_at'))->toBe(1001);
+});
+
+it('keeps converting types after pretend(), which reads nothing from the server', function () {
+    DB::purge('manticore');
+
+    DB::connection('manticore')->pretend(fn () => typedTable()->where('views', '10')->get());
+
+    expect(typedTable()->where('views', '>=', '15')->pluck('id')->all())->toBe([2]);
+});
+
+it('takes a Collection or any iterable of strings where it takes an array', function (string $collection) {
+    $of = fn (array $items) => $collection::make($items);
+
+    expect(typedTable()->whereIn('views', $of(['10', '30']))->pluck('id')->all())->toBe([1])
+        ->and(typedTable()->whereNotIn('views', $of(['10']))->pluck('id')->all())->toBe([2])
+        ->and(typedTable()->whereBetween('views', $of(['15', '25']))->pluck('id')->all())->toBe([2])
+        ->and(typedTable()->whereNotBetween('views', $of(['5', '15']))->pluck('id')->all())->toBe([2]);
+})->with(['Collection' => [Collection::class], 'LazyCollection' => [LazyCollection::class]]);
+
+it('takes a generator in whereBetween', function () {
+    $bounds = (function () {
+        yield '15';
+        yield '25';
+    })();
+
+    expect(typedTable()->whereBetween('views', $bounds)->pluck('id')->all())->toBe([2]);
+});
+
+it('sees a column added by unprepared()', function () {
+    expect(typedTable()->where('views', '10')->count())->toBe(1);
+
+    DB::connection('manticore')->unprepared('ALTER TABLE typed_docs ADD COLUMN extra int');
+    typedTable()->where('id', 1)->update(['extra' => '7']);
+
+    expect(typedTable()->where('extra', '>=', '7')->pluck('id')->all())->toBe([1]);
+});
+
+it('takes two comparisons where the server has no NOT BETWEEN, on a float', function () {
+    expect(typedTable()->where(fn ($q) => $q->where('score', '<', '2')->orWhere('score', '>', '5'))->orderBy('id')->pluck('id')->all())->toBe([1, 2])
+        ->and(typedTable()->where(fn ($q) => $q->where('score', '<', 1)->orWhere('score', '>', 2))->pluck('id')->all())->toBe([2]);
 });

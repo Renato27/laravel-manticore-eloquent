@@ -1,7 +1,9 @@
 <?php
 
+use Illuminate\Database\QueryException;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Database\Schema\Builder;
+use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 
@@ -185,3 +187,68 @@ it('reads the rest of what the schema builder offers', function () {
 it('refuses the vector type of Laravel, pointing nowhere near the server', function () {
     manticoreSchema()->create('schema_a', fn (Blueprint $table) => $table->vector('v', 3));
 })->throws(Exception::class);
+
+it('takes a table whose name needs backticks, as one that starts with a digit does', function () {
+    manticoreSchema()->dropIfExists('1abc');
+    manticoreSchema()->create('1abc', function (Blueprint $table) {
+        $table->text('title');
+        $table->integer('n');
+        $table->floatVector('v', 2);
+    });
+
+    try {
+        $table = fn () => DB::connection('manticore')->table('1abc');
+        $table()->insert(['id' => 1, 'title' => 'alpha', 'n' => '5', 'v' => [0, 1]]);
+
+        expect($table()->where('n', '>=', '1')->count())->toBe(1)
+            ->and(manticoreSchema()->hasColumn('1abc', 'n'))->toBeTrue()
+            ->and(array_column(manticoreSchema()->getIndexes('1abc'), 'name'))->toContain('v_knn');
+
+        // Buddy does not parse its partial REPLACE here, so the driver merges.
+        $table()->replaceWhereId(1, ['title' => 'beta']);
+
+        expect($table()->where('n', '>=', '5')->value('title'))->toBe('beta');
+    } finally {
+        manticoreSchema()->dropIfExists('1abc');
+    }
+});
+
+it('takes a reserved word as a table name where the server does', function () {
+    try {
+        manticoreSchema()->dropIfExists('order');
+        manticoreSchema()->create('order', fn (Blueprint $table) => $table->integer('n'));
+    } catch (QueryException $e) {
+        $this->markTestSkipped('This server refuses a reserved word as a table name.');
+    }
+
+    try {
+        DB::connection('manticore')->table('order')->insert(['id' => 1, 'n' => '5']);
+
+        expect(DB::connection('manticore')->table('order')->where('n', '>=', '1')->count())->toBe(1)
+            ->and(manticoreSchema()->getColumnListing('order'))->toBe(['id', 'n']);
+    } finally {
+        manticoreSchema()->dropIfExists('order');
+    }
+});
+
+it('keeps the backslashes and quotes of a table option', function () {
+    // As a regular expression, \d+ matches digits. Unescaped, the server would read d+.
+    manticoreSchema()->create('schema_a', function (Blueprint $table) {
+        $table->text('title');
+        $table->manticoreOptions(['regexp_filter' => "\\d+ => numberit's"]);
+    });
+    DB::connection('manticore')->table('schema_a')->insert([['id' => 1, 'title' => '42'], ['id' => 2, 'title' => 'dd']]);
+
+    expect(DB::connection('manticore')->table('schema_a')->match('numberit')->pluck('id')->all())->toBe([1]);
+});
+
+it('shows a table with db:table', function () {
+    if (method_exists(DB::connection('manticore'), 'getDoctrineSchemaManager')) {
+        $this->markTestSkipped('Laravel 10 needs doctrine/dbal for db:table.');
+    }
+
+    manticoreSchema()->create('schema_a', fn (Blueprint $table) => $table->integer('views'));
+
+    expect(Artisan::call('db:table', ['table' => 'schema_a', '--database' => 'manticore']))->toBe(0)
+        ->and(Artisan::output())->toContain('schema_a', 'views', 'uint');
+});

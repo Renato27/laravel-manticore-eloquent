@@ -1,5 +1,6 @@
 <?php
 
+use Carbon\CarbonPeriod;
 use Illuminate\Database\Connection;
 use Illuminate\Database\Query\Builder;
 use Illuminate\Database\Query\Expression;
@@ -562,10 +563,29 @@ function queryRejectingPartialReplace(string $message): ManticoreQueryBuilder
     ))->from('articles');
 }
 
-it('does not emulate a partial replace for an integer id', function () {
-    queryRejectingPartialReplace("P01: syntax error, unexpected SET, expecting VALUES near 'SET'")
-        ->replaceWhereId(42, ['tag' => 'beta']);
-})->throws(QueryException::class, 'unexpected SET');
+it('does not emulate a partial replace by numeric id when the server failed for another reason', function () {
+    queryRejectingPartialReplace('table articles: no such attribute')->replaceWhereId(42, ['tag' => 'beta']);
+})->throws(QueryException::class, 'no such attribute');
+
+it('emulates a partial replace the server cannot parse, whatever the id', function (string $error) {
+    $connection = mockManticoreConnection();
+    $connection->shouldReceive('getTablePrefix')->andReturn('');
+    $connection->shouldReceive('getName')->andReturn('manticore');
+    $connection->shouldReceive('select')->with('DESC `articles`')->andReturn([]);
+    $connection->shouldReceive('select')->with('SHOW CREATE TABLE `articles`')->andReturn([]);
+    $connection->shouldReceive('select')->withArgs(fn (string $sql) => str_starts_with($sql, 'select *'))
+        ->andReturn([(object) ['id' => 42, 'title' => 'kept', 'tag' => 'old']]);
+    $connection->shouldReceive('insert')->once()->with(Mockery::pattern('/^replace into `articles` set/'), Mockery::any())
+        ->andThrow(new QueryException('manticore', 'replace into', [], new Exception($error)));
+    $connection->shouldReceive('insert')->once()
+        ->with('replace into `articles` (`id`, `title`, `tag`) values (?, ?, ?)', [42, 'kept', 'beta'])
+        ->andReturn(true);
+
+    expect(queryOn($connection, 'articles')->replaceWhereId(42, ['tag' => 'beta']))->toBeTrue();
+})->with([
+    'a backslash in a value' => ["P01: syntax error, unexpected SET, expecting VALUES near 'set'"],
+    'a table that needs backticks' => ["P01: syntax error, unexpected BAD_NUMERIC near '1abc'"],
+]);
 
 it('does not emulate a partial replace by uuid when the server failed for another reason', function () {
     queryRejectingPartialReplace('table articles: no such attribute')
@@ -581,14 +601,14 @@ it('leaves an auto-embeddings column out of the emulated partial replace, so it 
     $connection->shouldReceive('columnTypes')->with('articles')
         ->andReturn(['id' => 'uuid', 'title' => 'text', 'tag' => 'string', 'vec' => 'float_vector', 'other' => 'float_vector']);
     $connection->shouldReceive('insert')->with('replace into `articles` set `title` = ? where `id` = ?', ['new text', $uuid])->never();
-    $connection->shouldReceive('select')->with('DESC articles')->andReturn([
+    $connection->shouldReceive('select')->with('DESC `articles`')->andReturn([
         (object) ['Field' => 'id', 'Type' => 'uuid', 'Properties' => ''],
         (object) ['Field' => 'title', 'Type' => 'text', 'Properties' => 'indexed stored'],
         (object) ['Field' => 'tag', 'Type' => 'string', 'Properties' => ''],
         (object) ['Field' => 'vec', 'Type' => 'float_vector', 'Properties' => 'knn'],
         (object) ['Field' => 'other', 'Type' => 'float_vector', 'Properties' => 'knn'],
     ]);
-    $connection->shouldReceive('select')->with('SHOW CREATE TABLE articles')->andReturn([
+    $connection->shouldReceive('select')->with('SHOW CREATE TABLE `articles`')->andReturn([
         (object) ['Table' => 'articles', 'Create Table' => "CREATE TABLE articles (\nid uuid,\ntitle text,\ntag string attribute,\nvec float_vector knn_type='hnsw' hnsw_similarity='L2' model_name='sentence-transformers/all-MiniLM-L6-v2' from='title' api_timeout='10',\nother float_vector knn_type='hnsw' knn_dims='2' hnsw_similarity='L2'\n)"],
     ]);
     $connection->shouldReceive('select')
@@ -652,20 +672,20 @@ it('continues keyset paging from the last id', function () {
     expect($before->getBindings())->toBe([7]);
 });
 
-it('leaves knn() by a numeric string id to the server, without reading the vector first', function () {
+it('searches with the vector of the document in knn() by a numeric id', function (int|string $id) {
     $connection = mockManticoreConnection();
     $connection->shouldReceive('getTablePrefix')->andReturn('');
     $connection->shouldReceive('select')
         ->once()
-        ->withArgs(fn (string $sql, array $bindings = []) => $sql === unlimited('select * from `docs` where knn(embedding, 10, 42) and `id` != ?') && $bindings === [42])
-        ->andReturn([]);
+        ->withArgs(fn (string $sql, array $bindings = []) => $sql === 'select `embedding` from `docs` where `id` = ? limit 1' && $bindings === [42])
+        ->andReturn([(object) ['embedding' => '0.5,0.25']]);
+    $connection->shouldReceive('select')
+        ->once()
+        ->withArgs(fn (string $sql, array $bindings = []) => $sql === unlimited('select * from `docs` where knn(`embedding`, 10, (0.5, 0.25)) and `id` != ?') && $bindings === [42])
+        ->andReturn([(object) ['id' => 7]]);
 
-    (new ManticoreQueryBuilder(
-        $connection,
-        new ManticoreQueryGrammar($connection),
-        new ManticoreProcessor
-    ))->from('docs')->knn('embedding', '42', k: 10)->get();
-});
+    expect(queryOn($connection, 'docs')->knn('embedding', $id, k: 10)->get()->pluck('id')->all())->toBe([7]);
+})->with([42, '42']);
 
 it('leaves the table out of updated columns, since Manticore rejects qualified columns', function () {
     $connection = mockManticoreConnection();
@@ -1375,13 +1395,13 @@ it('leaves an auto-embeddings float_vector_array out of the emulated partial rep
     $connection->shouldReceive('columnTypes')->with('articles')
         ->andReturn(['id' => 'uuid', 'title' => 'text', 'chunks' => 'float_vector_array', 'kept' => 'float_vector_array']);
     $connection->shouldReceive('insert')->with('replace into `articles` set `title` = ? where `id` = ?', ['new text', $uuid])->never();
-    $connection->shouldReceive('select')->with('DESC articles')->andReturn([
+    $connection->shouldReceive('select')->with('DESC `articles`')->andReturn([
         (object) ['Field' => 'id', 'Type' => 'uuid', 'Properties' => ''],
         (object) ['Field' => 'title', 'Type' => 'text', 'Properties' => 'indexed stored'],
         (object) ['Field' => 'chunks', 'Type' => 'float_vector_array', 'Properties' => 'knn'],
         (object) ['Field' => 'kept', 'Type' => 'float_vector_array', 'Properties' => 'knn'],
     ]);
-    $connection->shouldReceive('select')->with('SHOW CREATE TABLE articles')->andReturn([
+    $connection->shouldReceive('select')->with('SHOW CREATE TABLE `articles`')->andReturn([
         (object) ['Table' => 'articles', 'Create Table' => "CREATE TABLE articles (\nid uuid,\ntitle text,\nchunks float_vector_array knn_type='hnsw' hnsw_similarity='L2' model_name='sentence-transformers/all-MiniLM-L6-v2' from='title' chunk_strategy='sentence',\nkept float_vector_array knn_type='hnsw' knn_dims='2' hnsw_similarity='L2'\n)"],
     ]);
     $connection->shouldReceive('select')
@@ -1404,7 +1424,7 @@ function articlesWithVector(string $vec): ManticoreConnection
     $connection->shouldReceive('getTablePrefix')->andReturn('');
     $connection->shouldReceive('columnTypes')->with('articles')
         ->andReturn(['id' => 'bigint', 'title' => 'text', 'tag' => 'string', 'vec' => 'float_vector']);
-    $connection->shouldReceive('select')->with('SHOW CREATE TABLE articles')->andReturn([
+    $connection->shouldReceive('select')->with('SHOW CREATE TABLE `articles`')->andReturn([
         (object) ['Table' => 'articles', 'Create Table' => "CREATE TABLE articles (\nid bigint,\ntitle text,\ntag string attribute,\nvec {$vec}\n)"],
     ]);
 
@@ -1413,7 +1433,7 @@ function articlesWithVector(string $vec): ManticoreConnection
 
 it('replaces the whole document by a numeric id when it has an auto-embeddings column, since a partial REPLACE keeps the old vector', function () {
     $connection = articlesWithVector("float_vector knn_type='hnsw' hnsw_similarity='COSINE' model_name='openai:embed' from='title' api_url='http://litellm:4000/v1/embeddings'");
-    $connection->shouldReceive('select')->with('DESC articles')->andReturn([
+    $connection->shouldReceive('select')->with('DESC `articles`')->andReturn([
         (object) ['Field' => 'id', 'Type' => 'bigint', 'Properties' => ''],
         (object) ['Field' => 'title', 'Type' => 'text', 'Properties' => 'indexed stored'],
         (object) ['Field' => 'tag', 'Type' => 'string', 'Properties' => ''],
@@ -1488,4 +1508,157 @@ it('runs knnText() as one query, without reading a document first', function () 
 it('takes knnText() on a float_vector_array column', function () {
     expect(vectorArrayQuery()->knnText('chunks', 'how do I rotate a certificate')->toSql())
         ->toContain('knn(`chunks`, 10, ?)');
+});
+
+/*
+| Names with non-ASCII letters, which the server takes from 29.9.0.
+*/
+
+it('takes a non-ASCII name wherever it takes a plain one', function (string $name) {
+    $query = manticoreQuery('docs')->select("docs.{$name} as {$name}")->where("meta->{$name}->{$name}", 1);
+
+    expect($query->toSql())->toBe(unlimited("select `{$name}` from `docs` where meta.{$name}.{$name} = ?"))
+        ->and(manticoreQuery('docs')->join('tags', "tags.{$name}", '=', "docs.{$name}")->toSql())
+        ->toContain("on tags.{$name} = docs.{$name}")
+        ->and(manticoreQuery('docs')->knn($name, 1, 5)->toSql())->toContain("knn({$name}, 5, 1)")
+        ->and(manticoreQuery('docs')->facet("meta.{$name}", $name)->facet($name)->toSql())
+        ->toEndWith("FACET meta.{$name} AS {$name} FACET {$name}");
+})->with(['имя', '名前', 'नमस्ते', 'naïve', 'х_1']);
+
+it('drops the alias of a sub-select named in non-ASCII letters', function () {
+    $query = manticoreQuery('docs');
+
+    expect($query->newQuery()->fromSub(manticoreQuery('docs'), 'नमस्ते')->toSql())->not->toContain('नमस्ते');
+});
+
+it('still refuses a name that is not plain', function (Closure $build) {
+    expect(fn () => $build(manticoreQuery('docs'))->toSql())->toThrow(InvalidArgumentException::class, 'Invalid');
+})->with([
+    'a qualified column' => [fn ($query) => $query->where('docs.a b', 1)->join('tags', 'tags.id', '=', 'docs.id')],
+    'a JSON path' => [fn ($query) => $query->where('meta->a b', 1)],
+    'a knn column by id' => [fn ($query) => $query->knn('a b', 1)],
+    'a knn column starting with a digit' => [fn ($query) => $query->knn('1имя', 1)],
+    'a facet field' => [fn ($query) => $query->facet('имя b')],
+    'a facet field starting with a digit' => [fn ($query) => $query->facet('1имя')],
+    'a facet alias' => [fn ($query) => $query->facet('имя', 'a b')],
+]);
+
+it('names a facet by its non-ASCII alias', function () {
+    $connection = mockManticoreConnection();
+    $connection->shouldReceive('getTablePrefix')->andReturn('');
+    $connection->shouldReceive('selectResultSets')->andReturn([[], [], []]);
+
+    $query = queryOn($connection, 'docs')->facet('год', 'выпуск')->facet(new Expression('тег AS नमस्ते'));
+
+    expect(array_keys($query->getWithFacets()['facets']))->toBe(['выпуск', 'नमस्ते']);
+});
+
+it('reads the column types of a table named in non-ASCII letters', function () {
+    $connection = Mockery::mock(ManticoreConnection::class)->makePartial();
+    $connection->shouldReceive('select')->once()->with('DESC `नमस्ते`')->andReturn([(object) ['Field' => 'цена', 'Type' => 'uint']]);
+
+    expect($connection->columnTypes('नमस्ते'))->toBe(['цена' => 'uint'])
+        ->and($connection->columnTypes('a b'))->toBe([]);
+});
+
+it('casts a value by the type of a qualified non-ASCII column in a join', function () {
+    $connection = mockManticoreConnection();
+    $connection->shouldReceive('getTablePrefix')->andReturn('');
+    $connection->shouldReceive('columnTypes')->with('таблица')->andReturn(['цена' => 'uint']);
+
+    $query = queryOn($connection, 'docs')->join('таблица', 'таблица.id', '=', 'docs.id')->where('таблица.цена', '10');
+
+    expect($query->getBindings())->toBe([10]);
+});
+
+it('leaves an auto-embeddings column with a non-ASCII name out of a whole replace', function () {
+    $connection = mockManticoreConnection();
+    $connection->shouldReceive('getTablePrefix')->andReturn('');
+    $connection->shouldReceive('columnTypes')->with('articles')
+        ->andReturn(['id' => 'bigint', 'title' => 'text', 'नमस्ते' => 'float_vector']);
+    $connection->shouldReceive('select')->with('DESC `articles`')->andReturn([
+        (object) ['Field' => 'title', 'Type' => 'text', 'Properties' => 'indexed stored'],
+    ]);
+    $connection->shouldReceive('select')->with('SHOW CREATE TABLE `articles`')->andReturn([
+        (object) ['Create Table' => "CREATE TABLE articles (\nid bigint,\ntitle text,\nनमस्ते float_vector knn_type='hnsw' model_name='m' from='title'\n)"],
+    ]);
+    $connection->shouldReceive('select')->withArgs(fn (string $sql) => str_starts_with($sql, 'select *'))
+        ->andReturn([(object) ['id' => 1, 'title' => 'old', 'नमस्ते' => '0.5,0.6']]);
+    $connection->shouldReceive('insert')->once()
+        ->with('replace into `articles` (`id`, `title`) values (?, ?)', [1, 'new'])->andReturn(true);
+
+    expect(queryOn($connection, 'articles')->replaceWhereId(1, ['title' => 'new']))->toBeTrue();
+});
+
+it('refuses to order by a name with non-ASCII letters, which the server would ignore', function (Closure $build, string $column) {
+    expect(fn () => $build(manticoreQuery('docs'))->toSql())
+        ->toThrow(LogicException::class, "Manticore cannot order by [{$column}]");
+})->with([
+    'a column' => [fn ($query) => $query->orderBy('имя'), 'имя'],
+    'one ASCII letter apart' => [fn ($query) => $query->orderBy('n')->orderByDesc('né'), 'né'],
+    'a qualified column' => [fn ($query) => $query->join('tags', 'tags.id', '=', 'docs.id')->orderBy('tags.имя'), 'tags.имя'],
+    'a JSON path' => [fn ($query) => $query->orderBy('meta->ключ'), 'meta->ключ'],
+    'outside a sub-select' => [fn ($query) => $query->newQuery()->fromSub(manticoreQuery('docs'), 't')->orderBy('имя'), 'имя'],
+]);
+
+it('orders by an ASCII alias, an expression, or a column of a table named in non-ASCII letters', function () {
+    expect(manticoreQuery('docs')->select('имя as name')->orderBy('name')->toSql())
+        ->toBe(unlimited('select `имя` as `name` from `docs` order by `name` asc'))
+        ->and(manticoreQuery('docs')->orderByRaw('`имя` desc')->orderBy(new Expression('weight() + 0 /* é */'))->toSql())
+        ->toContain('order by `имя` desc, weight() + 0 /* é */ asc')
+        ->and(manticoreQuery('таблица')->orderBy('таблица.n')->toSql())
+        ->toBe(unlimited('select * from `таблица` order by `n` asc'));
+});
+
+it('does not remember a table as having no columns, which is what pretend() reads', function () {
+    $connection = Mockery::mock(ManticoreConnection::class)->makePartial();
+    $connection->shouldReceive('select')->twice()->with('DESC `docs`')
+        ->andReturn([], [(object) ['Field' => 'n', 'Type' => 'uint']]);
+
+    expect($connection->columnTypes('docs'))->toBe([])
+        ->and($connection->columnTypes('docs'))->toBe(['n' => 'uint'])
+        ->and($connection->columnTypes('docs'))->toBe(['n' => 'uint']);
+});
+
+it('forgets the column types after unprepared(), which may run several statements', function () {
+    $connection = Mockery::mock(ManticoreConnection::class)->makePartial()->shouldAllowMockingProtectedMethods();
+    $connection->shouldReceive('select')->twice()->andReturn([(object) ['Field' => 'n', 'Type' => 'uint']]);
+    $connection->shouldReceive('run')->once()->andReturn(true);
+
+    $connection->columnTypes('docs');
+    $connection->unprepared('select 1; alter table docs add column x int');
+    $connection->columnTypes('docs');
+});
+
+it('casts the values of a Collection in whereIn() and whereBetween()', function () {
+    $query = typedQuery()->whereIn('views', collect(['10', '20']))->whereBetween('views', collect(['1', '2']));
+
+    expect($query->getBindings())->toBe([10, 20, 1, 2]);
+});
+
+it('leaves a subquery in whereIn() and a period in whereBetween() to Laravel', function () {
+    $period = CarbonPeriod::create('2026-01-01', '1 day', '2026-01-03');
+    $query = typedQuery()->whereIn('views', fn ($sub) => $sub->select('n')->from('other'))->whereBetween('seen_at', $period);
+
+    expect($query->toSql())->toContain('`views` in (select `n` from `other`')
+        ->and($query->getBindings())->toHaveCount(2);
+});
+
+it('escapes the keyword operators in matchText()', function () {
+    expect(manticoreQuery()->matchText('a_MAYBE -SENTENCE PARAGRAPH ZONE:x ZONESPAN:y maybe NEAR/2')->getBindings())
+        ->toBe(['a_\\MAYBE \\-\\SENTENCE \\PARAGRAPH \\ZONE:x \\ZONESPAN:y maybe NEAR\\/2']);
+});
+
+it('leaves the field and empty searches out of a blank one', function () {
+    expect(manticoreQuery()->match('', 'title')->getBindings())->toBe([''])
+        ->and(manticoreQuery()->match('  ', 'title')->getBindings())->toBe(['  '])
+        ->and(manticoreQuery()->match('')->match('x')->getBindings())->toBe(['x'])
+        ->and(manticoreQuery()->match('x')->match('', 'title')->getBindings())->toBe(['x']);
+});
+
+it('escapes backslashes in highlight fields and options, so none can close the string', function () {
+    $grammar = manticoreQuery('docs')->getGrammar();
+
+    expect($grammar->compileHighlight('a\\'))->toBe("HIGHLIGHT({}, 'a\\\\')")
+        ->and($grammar->compileHighlight(null, ['before_match' => "\\'"]))->toBe("HIGHLIGHT({before_match='\\\\\\''})");
 });
