@@ -565,7 +565,7 @@ class ManticoreQueryBuilder extends Builder
 
         $sets = $this->connection->selectResultSets($query->toSql(), $query->getBindings());
 
-        $rows = collect($this->processor->processSelect($this, array_shift($sets)));
+        $rows = collect($this->processor->processSelect($query, array_shift($sets)));
 
         return ['rows' => $rows, 'facets' => array_combine($names, array_map('collect', $sets))];
     }
@@ -963,14 +963,18 @@ class ManticoreQueryBuilder extends Builder
 
     /**
      * Count the rows. Manticore's COUNT(*) on a LEFT JOIN counts the documents of the left table,
-     * not the joined rows, so those are counted one by one.
+     * not the joined rows, so those are counted one by one, ignoring limit and offset.
      *
      * @param  mixed  $columns
      * @return int
      */
     public function count($columns = '*')
     {
-        return $this->hasLeftJoin() && ($columns === '*' || ! $this->distinct) ? $this->everyRow(clone $this)->get()->count() : parent::count($columns);
+        $countsRows = $columns === '*' ? ! is_array($this->distinct) : ! $this->distinct;
+
+        return $this->hasLeftJoin() && $countsRows
+            ? $this->everyRow($this->cloneWithout(['limit', 'offset', 'distinct']))->get()->count()
+            : parent::count($columns);
     }
 
     /**
@@ -1010,14 +1014,14 @@ class ManticoreQueryBuilder extends Builder
 
     /**
      * A query that counts rows one by one reads all of them, so the default_limit of the
-     * connection, meant for the rows a caller reads, must not cut it short.
+     * connection, meant for the rows a caller reads, must not cut it short. Pass it without a limit.
      *
      * @param  self  $query
      * @return self
      */
     protected function everyRow(self $query): self
     {
-        return $query->limit === null ? $query->limit(ManticoreQueryGrammar::UNLIMITED) : $query;
+        return $query->limit(ManticoreQueryGrammar::UNLIMITED);
     }
 
     /**
