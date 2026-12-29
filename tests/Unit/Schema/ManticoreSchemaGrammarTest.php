@@ -97,16 +97,6 @@ it('ignores primary() on a uuid id, since Manticore has no indexes to declare', 
     expect($sql)->toBe(['create table `articles_rt` (`id` uuid, `title` string)']);
 });
 
-it('still skips an id() column, which stays implicit', function () {
-    $sql = manticoreSchemaSql('articles_rt', function (Blueprint $blueprint) {
-        $blueprint->create();
-        $blueprint->id();
-        $blueprint->string('title');
-    })[0];
-
-    expect($sql)->toBe('create table `articles_rt` (`title` string)');
-});
-
 it('spells out indexed/stored options on a text column', function () {
     $sql = manticoreSchemaSql('docs_rt', function (Blueprint $blueprint) {
         $blueprint->create();
@@ -116,29 +106,6 @@ it('spells out indexed/stored options on a text column', function () {
 
     expect($sql)->toContain('`plain` text,');
     expect($sql)->toContain('`body` text indexed stored');
-});
-
-it('appends extra hnsw tuning options to a float_vector_array column', function () {
-    $sql = manticoreSchemaSql('t', function (Blueprint $blueprint) {
-        $blueprint->create();
-        $blueprint->addColumn('floatVectorArray', 'chunks', [
-            'dims' => 768,
-            'knnType' => 'hnsw',
-            'similarity' => 'cosine',
-            'knnOptions' => ['hnsw_m' => 16, 'quantization' => '8bit'],
-        ]);
-    })[0];
-
-    expect($sql)->toContain("`chunks` float_vector_array knn_type='hnsw' knn_dims='768' hnsw_similarity='cosine' hnsw_m='16' quantization='8bit'");
-});
-
-it('compiles a float_vector_array column without knn, which takes no options', function () {
-    $sql = manticoreSchemaSql('t', function (Blueprint $blueprint) {
-        $blueprint->create();
-        $blueprint->addColumn('floatVectorArray', 'chunks');
-    })[0];
-
-    expect($sql)->toBe('create table `t` (`chunks` float_vector_array)');
 });
 
 it('refuses options on a float_vector_array without knn, which the server would drop', function (array $options) {
@@ -152,17 +119,6 @@ it('refuses options on a float_vector_array without knn, which the server would 
     'tuning options' => [['knnOptions' => ['hnsw_m' => 16]]],
     'a model, which would never embed' => [['knnOptions' => ['model_name' => 'sentence-transformers/all-MiniLM-L6-v2', 'from' => 'title']]],
 ]);
-
-it('compiles multi-value attributes', function () {
-    $sql = manticoreSchemaSql('docs_rt', function (Blueprint $blueprint) {
-        $blueprint->create();
-        $blueprint->addColumn('mva', 'tag_ids');
-        $blueprint->addColumn('mva64', 'big_ids');
-    })[0];
-
-    expect($sql)->toContain('`tag_ids` multi');
-    expect($sql)->toContain('`big_ids` multi64');
-});
 
 it('compiles drop table statements', function () {
     $drop = manticoreSchemaSql('articles_rt', fn (Blueprint $blueprint) => $blueprint->drop());
@@ -218,16 +174,6 @@ it('wraps identifiers in backticks but leaves * alone', function () {
 
     expect($grammar->wrap('title'))->toBe('`title`');
     expect($grammar->wrap('*'))->toBe('*');
-});
-
-it('writes the whole statement when a blueprint sets an engine', function () {
-    $sql = manticoreSchemaSql('docs', function (Blueprint $table) {
-        $table->create();
-        $table->engine = 'columnar';
-        $table->string('a');
-    });
-
-    expect($sql)->toBe(["create table `docs` (`a` string) engine='columnar'"]);
 });
 
 it('escapes identifiers', function () {

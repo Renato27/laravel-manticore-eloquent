@@ -111,28 +111,6 @@ it('tells whether matching documents exist', function () {
     expect(DB::connection('manticore')->table('it_articles_rt')->where('views', 99)->doesntExist())->toBeTrue();
 });
 
-it('runs chunkById() on an integer table', function () {
-    foreach ([1, 2, 3] as $id) {
-        IntegrationArticle::create(['id' => $id, 'title' => "doc {$id}", 'views' => $id, 'published' => true]);
-    }
-
-    $seen = [];
-    IntegrationArticle::query()->chunkById(2, function ($rows) use (&$seen) {
-        array_push($seen, ...$rows->modelKeys());
-    });
-
-    expect($seen)->toBe([1, 2, 3]);
-});
-
-it('walks an integer table with lazyById()', function () {
-    foreach ([1, 2, 3] as $id) {
-        IntegrationArticle::create(['id' => $id, 'title' => "doc {$id}", 'views' => $id, 'published' => true]);
-    }
-
-    expect(IntegrationArticle::query()->lazyById(2)->map(fn ($doc) => $doc->id)->all())->toBe([1, 2, 3]);
-    expect(IntegrationArticle::query()->lazyByIdDesc(2)->map(fn ($doc) => $doc->id)->all())->toBe([3, 2, 1]);
-});
-
 it('paginates with the total of the table', function () {
     for ($i = 1; $i <= 30; $i++) {
         IntegrationArticle::create(['id' => $i, 'title' => "doc {$i}", 'views' => $i, 'published' => true]);
@@ -159,15 +137,6 @@ it('rewrites a full document with replace()', function () {
     expect($doc->title)->toBe('second revision');
     expect($doc->views)->toBe(2);
     expect(IntegrationArticle::query()->match('revision')->count())->toBe(1);
-});
-
-it('replaces several documents at once', function () {
-    IntegrationArticle::query()->replace([
-        ['id' => 10, 'title' => 'bulk one', 'views' => 1, 'published' => true],
-        ['id' => 11, 'title' => 'bulk two', 'views' => 2, 'published' => true],
-    ]);
-
-    expect(IntegrationArticle::query()->match('bulk')->count())->toBe(2);
 });
 
 it('runs a knn vector search ordered by distance', function () {

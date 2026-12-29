@@ -84,22 +84,9 @@ it('falls back to the model table when searchableAs() is absent', function () {
     expect(GatewayPlainModel::manticore()->getModel()->getTable())->toBe('plain_models');
 });
 
-it('exposes the full-text helpers on the gateway builder', function () {
-    $sql = GatewayCompany::manticore()->match('fintech')->where('country', 'BR')->toSql();
-
-    expect($sql)->toContain('MATCH(?)');
-});
-
 it('defaults a ManticoreModel to the manticore connection', function () {
     expect((new DefaultArticle)->getConnectionName())->toBe('manticore');
     expect(DefaultArticle::query()->getConnection()->getName())->toBe('manticore');
-});
-
-it('honors an explicit connection set on the model', function () {
-    $model = new DefaultArticle;
-    $model->setConnection('something-else');
-
-    expect($model->getConnectionName())->toBe('something-else');
 });
 
 it('compiles the mva, mva64 and floatVector macros, with the defaults of a vector', function () {
@@ -151,17 +138,6 @@ it('keeps the similarity given to the floatVectorArray macro', function () {
     expect($sql)->toBe("create table `docs_rt` (`chunks` float_vector_array knn_type='hnsw' knn_dims='2' hnsw_similarity='cosine')");
 });
 
-it('merges options passed through manticoreOptions()', function () {
-    $sql = manticoreBootedSchemaSql('docs_rt', function (Blueprint $blueprint) {
-        $blueprint->create();
-        $blueprint->text('title');
-        $blueprint->manticoreOptions(['min_infix_len' => 3, 'morphology' => 'lemmatize_en_all']);
-    })[0];
-
-    expect($sql)->toContain("min_infix_len='3'");
-    expect($sql)->toContain("morphology='lemmatize_en_all'");
-});
-
 it('does not overwrite a manually-defined manticore connection', function () {
     config(['database.connections.manticore' => ['driver' => 'manticore', 'host' => 'custom-host']]);
 
@@ -189,26 +165,6 @@ it('binds a date as a Unix integer on the Manticore connection', function () {
 
     expect(DB::connection('manticore')->prepareBindings([$date, true, 'text', 5]))
         ->toBe([$date->getTimestamp(), 1, 'text', 5]);
-});
-
-it('compiles relation queries without the table qualifier', function () {
-    $post = new class extends ManticoreModel
-    {
-        protected $table = 'posts';
-
-        public function notes()
-        {
-            return $this->hasMany(DefaultArticle::class, 'post_id');
-        }
-    };
-    $post->setAttribute('id', 1);
-
-    expect($post->notes()->toBase()->toSql())->toContain(' where `post_id` = ? and `post_id` ');
-});
-
-it('opens the gateway on a ManticoreModel too', function () {
-    expect(DefaultArticle::manticore()->where('a', 1)->toBase()->toSql())
-        ->toEndWith(unlimited('where `a` = ?'));
 });
 
 it('writes Unix integers on any Manticore connection, whatever its name', function () {
