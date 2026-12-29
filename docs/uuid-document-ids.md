@@ -46,10 +46,10 @@ $article->delete();
   The nil UUID is refused. Any case works, and it always reads back in lowercase.
 - **No range or null filters on `id`,** so `chunkById()` and `lazyById()` fail; use `chunk()`.
   `=`, `!=` and `IN` work, and so does `orderBy('id')`.
-- **`replaceWhereId()` and `knn()` take a UUID, with two extra costs.** Manticore only does
-  these by numeric id, so the driver does the work: `replaceWhereId()` has the limits listed
-  under [Partial replace](writing-documents.md#partial-replace), and `knn()` runs one more
-  query to read the document's vector. A document that does not exist or has no vector gives
+- **`replaceWhereId()` and `knn()` take a UUID, with some extra cost.** Manticore does
+  neither by UUID, so the driver does the work: `replaceWhereId()` has the limits listed
+  under [Partial replace](writing-documents.md#partial-replace), and `knn()`, as with a numeric
+  id, runs one more query to read the document's vector. A document that does not exist or has no vector gives
   no results.
 - **`toSql()` shows `knn()` with the UUID,** while the query sends the vector. Don't send that SQL
   by hand, and never quote the UUID: Manticore reads a *quoted* string there as text to embed,

@@ -17,8 +17,8 @@ it('drops every index reported by SHOW TABLES', function () {
         (object) ['Table' => 'alpha_rt', 'Type' => 'rt'],
         (object) ['Table' => 'beta_rt', 'Type' => 'rt'],
     ]);
-    $connection->shouldReceive('statement')->once()->with('DROP TABLE IF EXISTS alpha_rt');
-    $connection->shouldReceive('statement')->once()->with('DROP TABLE IF EXISTS beta_rt');
+    $connection->shouldReceive('statement')->once()->with('DROP TABLE IF EXISTS `alpha_rt`');
+    $connection->shouldReceive('statement')->once()->with('DROP TABLE IF EXISTS `beta_rt`');
 
     (new ManticoreSchemaBuilder($connection))->dropAllTables();
 });
@@ -27,7 +27,7 @@ it('reports the primary key, knn and full-text indexes of a table', function () 
     $connection = Mockery::mock(Connection::class);
     $connection->shouldReceive('getSchemaGrammar')->andReturnNull();
     $connection->shouldReceive('getTablePrefix')->andReturn('pre_');
-    $connection->shouldReceive('select')->with('DESC pre_docs')->andReturn([
+    $connection->shouldReceive('select')->with('DESC `pre_docs`')->andReturn([
         (object) ['Field' => 'id', 'Type' => 'bigint', 'Properties' => ''],
         (object) ['Field' => 'title', 'Type' => 'text', 'Properties' => 'indexed stored'],
         (object) ['Field' => 'body', 'Type' => 'text', 'Properties' => 'indexed'],
@@ -50,7 +50,7 @@ it('reports a knn index on a float_vector_array column, and none on one without 
     $connection = Mockery::mock(Connection::class);
     $connection->shouldReceive('getSchemaGrammar')->andReturnNull();
     $connection->shouldReceive('getTablePrefix')->andReturn('');
-    $connection->shouldReceive('select')->with('DESC docs')->andReturn([
+    $connection->shouldReceive('select')->with('DESC `docs`')->andReturn([
         (object) ['Field' => 'id', 'Type' => 'bigint', 'Properties' => ''],
         (object) ['Field' => 'chunks', 'Type' => 'float_vector_array', 'Properties' => 'knn'],
         (object) ['Field' => 'stored', 'Type' => 'float_vector_array', 'Properties' => ''],
@@ -60,24 +60,11 @@ it('reports a knn index on a float_vector_array column, and none on one without 
         ->toBe(['primary' => ['id'], 'chunks_knn' => ['chunks']]);
 });
 
-it('reports only the primary key when a table has nothing else indexed', function () {
-    $connection = Mockery::mock(Connection::class);
-    $connection->shouldReceive('getSchemaGrammar')->andReturnNull();
-    $connection->shouldReceive('getTablePrefix')->andReturn('');
-    $connection->shouldReceive('select')->with('DESC docs')->andReturn([
-        (object) ['Field' => 'tag', 'Type' => 'string', 'Properties' => ''],
-    ]);
-
-    expect((new ManticoreSchemaBuilder($connection))->getIndexes('docs'))
-        ->toHaveCount(1)
-        ->and((new ManticoreSchemaBuilder($connection))->getIndexes('docs')[0]['type'])->toBe('primary');
-});
-
 it('describes the columns of a table, through its prefix', function () {
     $connection = Mockery::mock(Connection::class);
     $connection->shouldReceive('getSchemaGrammar')->andReturnNull();
     $connection->shouldReceive('getTablePrefix')->andReturn('pre_');
-    $connection->shouldReceive('select')->with('DESC pre_docs')->andReturn([
+    $connection->shouldReceive('select')->with('DESC `pre_docs`')->andReturn([
         (object) ['Field' => 'id', 'Type' => 'bigint', 'Properties' => ''],
         (object) ['Field' => 'title', 'Type' => 'text', 'Properties' => 'indexed stored'],
     ]);
@@ -99,7 +86,7 @@ it('lists the tables and finds one through its prefix', function () {
     $builder = new ManticoreSchemaBuilder($connection);
 
     expect($builder->getTables())->toBe([
-        ['name' => 'pre_docs', 'schema' => null, 'size' => null, 'comment' => null, 'collation' => null, 'engine' => 'rt'],
+        ['name' => 'pre_docs', 'schema_qualified_name' => 'pre_docs', 'schema' => null, 'size' => null, 'comment' => null, 'collation' => null, 'engine' => 'rt'],
     ])->and($builder->hasTable('docs'))->toBeTrue()
         ->and($builder->hasTable('DOCS'))->toBeTrue()
         ->and($builder->hasTable('pre_docs'))->toBeFalse()

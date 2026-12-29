@@ -2,7 +2,11 @@
 
 namespace ManticoreEloquent\Concerns;
 
+use BackedEnum;
 use Illuminate\Database\Eloquent\Builder as EloquentBuilder;
+use Illuminate\Database\Eloquent\Casts\AsEncryptedArrayObject;
+use Illuminate\Database\Eloquent\Casts\AsEncryptedCollection;
+use Illuminate\Support\Str;
 use ManticoreEloquent\Database\ManticoreConnection;
 
 trait HasManticore
@@ -10,6 +14,8 @@ trait HasManticore
     /**
      * Query this model through Manticore on demand, leaving its normal connection alone.
      * Honors a searchableAs() method to pick the index name.
+     *
+     * @return EloquentBuilder
      */
     public static function manticore(): EloquentBuilder
     {
@@ -27,9 +33,8 @@ trait HasManticore
     }
 
     /**
-     * A timestamp column holds a Unix integer, so that is what a date attribute stores while
-     * the model is on Manticore. Reading it back needs nothing extra, since Eloquent already
-     * takes an integer as a date. Any other connection keeps its own format.
+     * A date attribute on Manticore stores the Unix integer a timestamp column holds, which
+     * Eloquent already reads back as a date. Any other connection keeps its own format.
      *
      * @param  mixed  $value
      * @return mixed
@@ -65,14 +70,29 @@ trait HasManticore
     }
 
     /**
-     * Whether a value read from Manticore means there is none for this attribute.
+     * Whether a value read from Manticore means this attribute has none. A 0 is a real value
+     * for an int backed enum that has a case for it.
+     *
+     * @param  string  $key
+     * @param  mixed  $value
+     * @return bool
      */
     protected function holdsNoValue(string $key, mixed $value): bool
     {
+        if ($value === 0 && $this->isEnumCastable($key)) {
+            $enum = $this->getCasts()[$key];
+
+            return is_subclass_of($enum, BackedEnum::class) && $enum::tryFrom(0) === null;
+        }
+
         if (in_array($value, [0, '0'], true)) {
             return $this->isDateAttribute($key) || $this->isDateCastableWithCustomFormat($key);
         }
 
-        return $value === '' && ($this->isEnumCastable($key) || $this->isEncryptedCastable($key));
+        return $value === '' && ($this->isEnumCastable($key) || $this->isEncryptedCastable($key) || in_array(
+            Str::before((string) ($this->getCasts()[$key] ?? ''), ':'),
+            [AsEncryptedCollection::class, AsEncryptedArrayObject::class],
+            true
+        ));
     }
 }

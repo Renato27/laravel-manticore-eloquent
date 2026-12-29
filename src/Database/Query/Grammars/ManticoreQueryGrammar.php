@@ -39,7 +39,9 @@ class ManticoreQueryGrammar extends MySqlGrammar
     /**
      * Full-text MATCH, bound as a parameter so the search terms stay injection-safe.
      *
+     * @param  Builder  $query
      * @param  array  $where
+     * @return string
      */
     protected function whereMatch(Builder $query, $where): string
     {
@@ -47,17 +49,12 @@ class ManticoreQueryGrammar extends MySqlGrammar
     }
 
     /**
-     * KNN vector search: knn(column, k, (v1, v2, …)|doc_id [, {ef=…, rescore=…}]). The vector
-     * floats and the integer k are inlined as numeric literals — Manticore rejects quoted
-     * (bound) values in the tuple, and the builder has already cast them, so this is
-     * injection-safe. Option names are whitelisted and their values cast to the scalar type
-     * Manticore expects, for the same reason. A UUID document id stays unquoted on purpose:
-     * Manticore reads a quoted third argument as text to embed, which on an auto-embeddings
-     * column returns unrelated documents without any error. A select never sends this form,
-     * since it runs with the vector of that document. Anything else that does gets a syntax
-     * error, and the id is validated, so it cannot carry anything but a UUID.
+     * KNN search by vector or document id, inlined after casting as the server rejects them quoted.
+     * The id and its column stay unquoted: quoting either gives wrong results without an error.
      *
+     * @param  Builder  $query
      * @param  array  $where
+     * @return string
      */
     protected function whereKnn(Builder $query, $where): string
     {
@@ -65,7 +62,7 @@ class ManticoreQueryGrammar extends MySqlGrammar
             $column = $this->wrap($where['column']);
             $target = '('.implode(', ', array_map([$this, 'formatVectorValue'], $where['vector'])).')';
         } else {
-            if (! preg_match('/^[A-Za-z_][A-Za-z0-9_]*$/', $where['column'])) {
+            if (! preg_match('/^[A-Za-z_\x80-\xff][\w\x80-\xff]*$/', $where['column'])) {
                 throw new InvalidArgumentException("Invalid KNN column [{$where['column']}].");
             }
 
@@ -81,7 +78,9 @@ class ManticoreQueryGrammar extends MySqlGrammar
     /**
      * A KNN search by text, bound, which the server embeds with the model of the column.
      *
+     * @param  Builder  $query
      * @param  array<string, mixed>  $where
+     * @return string
      */
     protected function whereKnnText(Builder $query, $where): string
     {
@@ -92,6 +91,7 @@ class ManticoreQueryGrammar extends MySqlGrammar
      * The trailing {ef=…, …} of a knn(), or nothing when it sets no option.
      *
      * @param  array<string, mixed>  $where
+     * @return string
      */
     protected function compileKnnOptions(array $where): string
     {
@@ -116,6 +116,9 @@ class ManticoreQueryGrammar extends MySqlGrammar
     /**
      * Render a query-vector component as a bare float literal (e.g. 0.1, 5.0), using the
      * shortest round-trippable form and never scientific-notation surprises for normal ranges.
+     *
+     * @param  float  $value
+     * @return string
      */
     protected function formatVectorValue(float $value): string
     {
@@ -123,11 +126,12 @@ class ManticoreQueryGrammar extends MySqlGrammar
     }
 
     /**
-     * Build a HIGHLIGHT() expression. Options render as {k='v', …}; the field, when given,
-     * is a quoted literal. Manticore needs the options arg present before the field, so an
-     * empty {} is emitted when a field is scoped without options.
+     * Build a HIGHLIGHT() expression. Manticore needs the options before the field, so an empty {}
+     * is emitted for a field without options.
      *
+     * @param  string|null  $field
      * @param  array<string, mixed>  $options
+     * @return string
      */
     public function compileHighlight(?string $field = null, array $options = []): string
     {
@@ -140,7 +144,7 @@ class ManticoreQueryGrammar extends MySqlGrammar
         }
 
         if ($field !== null) {
-            $args[] = "'".str_replace("'", "\\'", $field)."'";
+            $args[] = "'".addcslashes($field, "\\'")."'";
         }
 
         return 'HIGHLIGHT('.implode(', ', $args).')';
@@ -150,13 +154,14 @@ class ManticoreQueryGrammar extends MySqlGrammar
      * Render HIGHLIGHT() options as comma-separated key=value pairs.
      *
      * @param  array<string, mixed>  $options
+     * @return string
      */
     protected function formatHighlightOptions(array $options): string
     {
         $pairs = [];
 
         foreach ($options as $key => $value) {
-            $pairs[] = $key.'='.$this->formatHighlightOptionValue($value);
+            $pairs[] = $this->validateOptionKey((string) $key).'='.$this->formatHighlightOptionValue($value);
         }
 
         return implode(', ', $pairs);
@@ -164,6 +169,9 @@ class ManticoreQueryGrammar extends MySqlGrammar
 
     /**
      * Render a single HIGHLIGHT() option value: bools as 0/1, numbers bare, strings quoted.
+     *
+     * @param  mixed  $value
+     * @return string
      */
     protected function formatHighlightOptionValue(mixed $value): string
     {
@@ -179,13 +187,15 @@ class ManticoreQueryGrammar extends MySqlGrammar
             return var_export($value, true);
         }
 
-        return "'".str_replace("'", "\\'", (string) $value)."'";
+        return "'".addcslashes((string) $value, "\\'")."'";
     }
 
     /**
      * Manticore has no row-level locking, so FOR UPDATE / LOCK IN SHARE MODE compile away.
      *
+     * @param  Builder  $query
      * @param  bool|string  $value
+     * @return string
      */
     protected function compileLock(Builder $query, $value): string
     {
@@ -193,9 +203,11 @@ class ManticoreQueryGrammar extends MySqlGrammar
     }
 
     /**
-     * Compile the SELECT, then tack on Manticore's trailing OPTION and FACET clauses. Manticore
-     * returns 20 rows by default, so a query without a limit asks for all of them, as Eloquent
-     * promises.
+     * Compile the SELECT plus OPTION and FACET. A query without a limit asks for every row, as
+     * Eloquent promises, since Manticore returns 20 by default.
+     *
+     * @param  Builder  $query
+     * @return string
      */
     public function compileSelect(Builder $query): string
     {
@@ -218,6 +230,9 @@ class ManticoreQueryGrammar extends MySqlGrammar
     /**
      * What a row-returning select needs on Manticore: a limit that reaches every row, columns it
      * can read, and a GROUP BY in place of the DISTINCT it does not have.
+     *
+     * @param  ManticoreQueryBuilder  $query
+     * @return ManticoreQueryBuilder
      */
     protected function withManticoreDefaults(ManticoreQueryBuilder $query): ManticoreQueryBuilder
     {
@@ -250,10 +265,11 @@ class ManticoreQueryGrammar extends MySqlGrammar
     }
 
     /**
-     * The limit of a select that has none: every row, unless the connection sets default_limit.
-     * That setting caps every such select, relations included, as Manticore's own default of 20
-     * does, so a relation larger than it comes back cut short. It is a positive integer, or the
-     * digits of one, as an env value comes.
+     * The limit of a select without one: every row, or default_limit, which must be a positive
+     * integer and cuts larger results short, relations included.
+     *
+     * @param  ManticoreQueryBuilder  $query
+     * @return int
      */
     protected function defaultLimit(ManticoreQueryBuilder $query): int
     {
@@ -272,9 +288,12 @@ class ManticoreQueryGrammar extends MySqlGrammar
     }
 
     /**
-     * A column as Manticore can read it. It takes a text field of the query's own table only
-     * without the table's name, has no table.* other than a plain *, and returns no rows at all for
-     * an alias that repeats the column in a join.
+     * A column as Manticore reads it: a text field of the own table only goes bare, and an alias
+     * that repeats the column in a join returns no rows.
+     *
+     * @param  mixed  $column
+     * @param  string  $own
+     * @return mixed
      */
     protected function selectableColumn(mixed $column, string $own): mixed
     {
@@ -282,7 +301,7 @@ class ManticoreQueryGrammar extends MySqlGrammar
             return $column;
         }
 
-        $column = preg_replace('/^(\w+\.(\w+))\s+as\s+\2$/i', '$1', $column);
+        $column = preg_replace('/^([\w\x80-\xff]+\.([\w\x80-\xff]+))\s+as\s+\2$/i', '$1', $column);
 
         return str_starts_with($column, $own) ? substr($column, strlen($own)) : $column;
     }
@@ -303,7 +322,7 @@ class ManticoreQueryGrammar extends MySqlGrammar
         }
 
         foreach ($segments as $segment) {
-            if (! preg_match('/^(\w+|\*)$/', $segment)) {
+            if (! preg_match('/^([\w\x80-\xff]+|\*)$/', $segment)) {
                 throw new InvalidArgumentException('Invalid column ['.implode('.', $segments).'].');
             }
         }
@@ -319,6 +338,7 @@ class ManticoreQueryGrammar extends MySqlGrammar
      *
      * @see https://manual.manticoresearch.com/Searching/Joining
      *
+     * @param  Builder  $query
      * @param  array  $joins
      * @return string
      *
@@ -338,6 +358,7 @@ class ManticoreQueryGrammar extends MySqlGrammar
     /**
      * Manticore's sub-select takes no alias, which fromSub() always gives it.
      *
+     * @param  Builder  $query
      * @param  mixed  $table
      * @return string
      */
@@ -345,11 +366,14 @@ class ManticoreQueryGrammar extends MySqlGrammar
     {
         $from = parent::compileFrom($query, $table);
 
-        return $this->isSubSelect($query) ? preg_replace('/\)\s+as\s+`?\w+`?$/i', ')', $from) : $from;
+        return $this->isSubSelect($query) ? preg_replace('/\)\s+as\s+`?[\w\x80-\xff]+`?$/i', ')', $from) : $from;
     }
 
     /**
      * Whether a query selects from a sub-select.
+     *
+     * @param  Builder  $query
+     * @return bool
      */
     protected function isSubSelect(Builder $query): bool
     {
@@ -357,11 +381,12 @@ class ManticoreQueryGrammar extends MySqlGrammar
     }
 
     /**
-     * Manticore's COUNT takes a star or DISTINCT, so count('column') counts the rows, which is the
-     * same thing where there is no NULL.
+     * count(column) becomes count(*), which is the same without NULL. Columns go bare, since
+     * COUNT(DISTINCT table.column) is 0 in a join, without an error.
      *
      * @see https://manual.manticoresearch.com/Searching/Grouping
      *
+     * @param  Builder  $query
      * @param  array  $aggregate
      * @return string
      */
@@ -371,11 +396,26 @@ class ManticoreQueryGrammar extends MySqlGrammar
             $aggregate['columns'] = ['*'];
         }
 
+        if (is_string($query->from)) {
+            $own = last(preg_split('/\s+as\s+/i', $query->from)).'.';
+            $bare = fn (array $columns) => array_map(fn ($column) => $this->selectableColumn($column, $own), $columns);
+            $aggregate['columns'] = $bare($aggregate['columns']);
+
+            if (is_array($query->distinct)) {
+                $query = clone $query;
+                $query->distinct = $bare($query->distinct);
+            }
+        }
+
         return parent::compileAggregate($query, $aggregate);
     }
 
     /**
      * REPLACE INTO is just an INSERT with the verb swapped.
+     *
+     * @param  Builder  $query
+     * @param  array  $values
+     * @return string
      */
     public function compileReplace(Builder $query, array $values): string
     {
@@ -387,6 +427,10 @@ class ManticoreQueryGrammar extends MySqlGrammar
     /**
      * Partial REPLACE: REPLACE INTO ... SET ... WHERE id = ?. Expression values (e.g. a
      * vector tuple) are inlined; every other value is a binding, and the id binding goes last.
+     *
+     * @param  Builder  $query
+     * @param  array  $values
+     * @return string
      */
     public function compileReplaceSet(Builder $query, array $values): string
     {
@@ -402,15 +446,21 @@ class ManticoreQueryGrammar extends MySqlGrammar
     }
 
     /**
-     * Eloquent qualifies keys and foreign keys with the table, and Manticore rejects
-     * `table`.`column`, so filters on the query's own table go out bare. Queries with a join are
-     * left as they are.
+     * Filter the own table by bare names, as Manticore rejects the `table`.`column` of Eloquent's
+     * qualified keys. The names of a query with a join are left as they are.
      *
      * @param  Builder  $query
      * @return array
      */
     protected function compileWheresToArray($query)
     {
+        $leading = $this->matchFirst($query->wheres);
+
+        if ($leading !== $query->wheres) {
+            $query = clone $query;
+            $query->wheres = $leading;
+        }
+
         if (! empty($query->joins) || ! is_string($query->from)) {
             return parent::compileWheresToArray($query);
         }
@@ -433,6 +483,67 @@ class ManticoreQueryGrammar extends MySqlGrammar
     }
 
     /**
+     * Brings the leading MATCH out of the parentheses Eloquent puts around a scope, which the server
+     * refuses. An OR after the next where stays among the filters; one right after MATCH is refused.
+     *
+     * @param  array<int, array<string, mixed>>  $wheres
+     * @return array<int, array<string, mixed>>
+     */
+    public function matchFirst(array $wheres): array
+    {
+        $first = $wheres[0] ?? null;
+
+        if (isset($first['match'])) {
+            $match = $first['match'];
+            unset($wheres[0]['match']);
+
+            return [$match, ...$wheres];
+        }
+
+        if (($first['type'] ?? null) !== 'Nested' || $first['boolean'] !== 'and') {
+            return $wheres;
+        }
+
+        $inner = $this->matchFirst($first['query']->wheres);
+
+        if (($inner[0]['type'] ?? null) !== 'Match' || ($inner[1]['boolean'] ?? 'and') !== 'and') {
+            return $wheres;
+        }
+
+        $match = array_shift($inner);
+
+        if ($inner === []) {
+            array_shift($wheres);
+        } else {
+            $wheres[0]['query'] = clone $first['query'];
+            $wheres[0]['query']->wheres = $inner;
+        }
+
+        return [$match, ...$wheres];
+    }
+
+    /**
+     * The server skips the non-ASCII bytes of an ORDER BY name and sorts by what is left, often
+     * without an error, so such a name is refused. ServerLimitsTest shows it.
+     *
+     * @param  Builder  $query
+     * @param  array  $orders
+     * @return array
+     *
+     * @throws LogicException
+     */
+    protected function compileOrdersToArray(Builder $query, $orders)
+    {
+        foreach ($orders as $order) {
+            if (is_string($order['column'] ?? null) && preg_match('/[\x80-\xff]/', $order['column'])) {
+                throw new LogicException("Manticore cannot order by [{$order['column']}], since it ignores non-ASCII letters there. Select it with an ASCII alias, as in select('{$order['column']} as sort_key'), and order by that alias.");
+            }
+        }
+
+        return parent::compileOrdersToArray($query, $orders);
+    }
+
+    /**
      * A JSON path is written meta.a.b on Manticore. It cannot be quoted, so it can only hold names
      * and array indexes.
      *
@@ -443,7 +554,7 @@ class ManticoreQueryGrammar extends MySqlGrammar
      */
     protected function wrapJsonSelector($value)
     {
-        if (! preg_match('/^\w+(->\w+(\[\d+\])*)+$/', $value)) {
+        if (! preg_match('/^[\w\x80-\xff]+(->[\w\x80-\xff]+(\[\d+\])*)+$/', $value)) {
             throw new InvalidArgumentException("Invalid JSON path [{$value}].");
         }
 
@@ -467,6 +578,7 @@ class ManticoreQueryGrammar extends MySqlGrammar
      *
      * @see https://manual.manticoresearch.com/Searching/Expressions
      *
+     * @param  Builder  $query
      * @param  array  $where
      * @return string
      */
@@ -480,6 +592,7 @@ class ManticoreQueryGrammar extends MySqlGrammar
     /**
      * The server does not have <=>, and there is no NULL to make it differ from =.
      *
+     * @param  Builder  $query
      * @param  array  $where
      * @return string
      */
@@ -491,6 +604,7 @@ class ManticoreQueryGrammar extends MySqlGrammar
     /**
      * The opposite of whereNull().
      *
+     * @param  Builder  $query
      * @param  array  $where
      * @return string
      */
@@ -503,6 +617,10 @@ class ManticoreQueryGrammar extends MySqlGrammar
 
     /**
      * What a column without a value holds, for the types that can be filtered on it.
+     *
+     * @param  Builder  $query
+     * @param  mixed  $column
+     * @return string|null
      */
     protected function emptyLiteral(Builder $query, mixed $column): ?string
     {
@@ -520,6 +638,8 @@ class ManticoreQueryGrammar extends MySqlGrammar
     /**
      * Eloquent qualifies updated_at with the table, and Manticore rejects `table`.`column`.
      *
+     * @param  Builder  $query
+     * @param  array  $values
      * @return string
      */
     protected function compileUpdateColumns(Builder $query, array $values)
@@ -534,10 +654,11 @@ class ManticoreQueryGrammar extends MySqlGrammar
     }
 
     /**
-     * Build the trailing OPTION clause. Manticore caps results at max_matches (1000 by
-     * default), the rows and the groups of each facet alike, so a query whose rows or facet limit
-     * reach past that raises the cap unless it was set by hand. The outer select of a sub-select
-     * takes no OPTION.
+     * Build OPTION, raising max_matches (1000 by default) when rows or a facet reach past it,
+     * unless set by hand. The outer select of a sub-select takes no OPTION.
+     *
+     * @param  ManticoreQueryBuilder  $query
+     * @return string
      */
     protected function compileOptionClause(ManticoreQueryBuilder $query): string
     {
@@ -570,6 +691,9 @@ class ManticoreQueryGrammar extends MySqlGrammar
 
     /**
      * How many groups a facet reaches with its LIMIT [offset,] count, or 0 without one.
+     *
+     * @param  string  $facet
+     * @return int
      */
     protected function facetReach(string $facet): int
     {
@@ -580,6 +704,9 @@ class ManticoreQueryGrammar extends MySqlGrammar
 
     /**
      * Build the trailing FACET clause from whatever facets the query collected.
+     *
+     * @param  ManticoreQueryBuilder  $query
+     * @return string
      */
     protected function compileFacetClause(ManticoreQueryBuilder $query): string
     {
@@ -596,6 +723,8 @@ class ManticoreQueryGrammar extends MySqlGrammar
      * An option name Manticore will accept is a bare identifier, so that — and not a list of
      * known options — is what gets enforced. Any option the server grows keeps working.
      *
+     * @param  string  $key
+     * @return string
      *
      * @throws InvalidArgumentException
      */
@@ -609,10 +738,11 @@ class ManticoreQueryGrammar extends MySqlGrammar
     }
 
     /**
-     * Render an OPTION value: bools as 0/1, ints as-is, floats with their decimal point,
-     * arrays as (a,b) or (k=v), and strings verbatim — most Manticore options are bare
-     * keywords, so a string is left unquoted but must look like one.
+     * Render an OPTION value: bools as 0/1, numbers bare, arrays as (a,b) or (k=v), and strings
+     * unquoted, as most options are keywords, so a string must look like one.
      *
+     * @param  mixed  $value
+     * @return string
      *
      * @throws InvalidArgumentException
      */

@@ -1,6 +1,7 @@
 <?php
 
 use Illuminate\Database\Query\Builder;
+use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use ManticoreEloquent\Eloquent\Casts\MvaCast;
@@ -79,6 +80,18 @@ it('takes a list from the Query Builder, without a cast', function () {
         ->and(mvaTable()->where('id', 1)->value('big_ids'))->toBe('5000000000')
         ->and(mvaTable()->where('id', 2)->value('tag_ids'))->toBe('4,5')
         ->and(mvaTable()->where('id', 3)->value('tag_ids'))->toBe('6');
+});
+
+it('writes a null list as an empty one', function () {
+    $schema = Schema::connection('manticore');
+    $schema->table('mva_docs', fn (Blueprint $table) => $table->floatVector('v', 2));
+
+    mvaTable()->insert(['id' => 1, 'title' => 'a', 'tag_ids' => null, 'v' => null]);
+    mvaTable()->insert(['id' => 2, 'title' => 'b', 'tag_ids' => [1]]);
+    mvaTable()->where('id', 2)->update(['tag_ids' => null]);
+
+    expect(mvaTable()->orderBy('id')->pluck('tag_ids')->all())->toBe(['', ''])
+        ->and(mvaTable()->where('id', 1)->value('v'))->toBe('');
 });
 
 it('replicates a document', function () {

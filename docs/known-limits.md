@@ -8,6 +8,16 @@
   direction.
 - **`match()` on a relation collides with a method of Eloquent's own.** `$post->notes()->match('x')`
   throws a `TypeError`. Use `$post->notes()->getQuery()->match('x')` or `matchText()`.
+- **`orderBy()` on a name with non-ASCII letters throws a `LogicException`,** whether a column, a
+  qualified column or a JSON path. The server skips those letters and sorts by what is left, often
+  without an error. The manual does not cover it, so
+  [`ServerLimitsTest`](../tests/Integration/ServerLimitsTest.php) shows it. Order by an ASCII alias:
+  `select('id', 'цена as price')->orderBy('price')`. `orderByRaw()` goes through as written, and so
+  does a raw facet: `FACET né ORDER BY né` and `WITHIN GROUP ORDER BY né` sort by `n`, without an
+  error. Give those an ASCII alias too: `facet(DB::raw('цена AS price ORDER BY price DESC'))`.
+- **A JSON column named with non-ASCII letters takes no `update()` at a path.** `meta->ключ` can be
+  updated, `данные->a` fails with the server's error. Rewrite the document with `replaceWhereId()`,
+  or give the column an ASCII name.
 - **[Transactions](https://manual.manticoresearch.com/Data_creation_and_modification/Transactions)
   are limited, and there are no row locks.** `DB::transaction()` commits and rolls back inserts,
   replaces and deletes on one table. Writing to a second table fails with an error. `update()` **is

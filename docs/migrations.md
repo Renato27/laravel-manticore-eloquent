@@ -69,11 +69,37 @@ so `double` and `decimal` lose precision. For exact values the manual recommends
 `bigint`.
 
 [`ALTER`](https://manual.manticoresearch.com/Updating_table_schema_and_settings) adds and drops columns,
-renames tables with `Schema::rename()`, and widens `integer` to `bigInteger` with `change()`. Any other
-`change()` throws a `LogicException`, and `renameColumn()` fails with the server's error.
+and renames tables with `Schema::rename()`. `renameColumn()` fails with the server's error.
 
 Text columns accept `->indexed()`/`->stored()`, and tables accept `minInfixLen()`,
 `morphology()` and the generic `manticoreOptions([...])`.
+
+## Changing columns
+
+`change()` widens `integer` to `bigInteger`, and changes the model options of a column with
+[auto embeddings](vector-search.md#changing-the-model-options). Any other `change()` throws a
+`LogicException`.
+
+On a `floatVector` or `floatVectorArray`, pass only `knnOptions`. Leave `dims`, `knnType` and
+`similarity` out, even if the column was created with them: they cannot change, so any value
+but the defaults throws.
+
+```php
+Schema::connection('manticore')->table('articles_rt', function (Blueprint $table) {
+    $table->floatVector('embedding', knnOptions: ['max_input_tokens' => 512])->change();
+});
+// → alter table `articles_rt` modify column `embedding` max_input_tokens='512'
+```
+
+Each option is its own statement, since the server takes one at a time, so a failure leaves the ones
+before it applied. An option the server cannot change fails with its error.
+
+## Names in other alphabets
+
+On Manticore 29.9.0 or later, names of tables, columns and JSON keys can hold
+[non-ASCII letters](https://manual.manticoresearch.com/Creating_a_table/Data_types#Table-and-field-name-syntax),
+such as `цена` or `商品`. Manticore 28.6.6 refuses them. [Known limits](known-limits.md) lists what
+does not work with them: ordering, and `update()` at a path in such a JSON column.
 
 ## Vector columns
 

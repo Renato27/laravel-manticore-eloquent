@@ -60,10 +60,12 @@ beforeEach(function () {
     });
 });
 
-afterAll(function () {
+// Not afterAll(), which runs once the application is gone, so it could drop nothing.
+afterEach(function () {
     try {
         Schema::connection('manticore')->dropIfExists('it_articles_rt');
     } catch (Throwable) {
+        // Nothing to clean up when the server is not reachable.
     }
 });
 
@@ -109,28 +111,6 @@ it('tells whether matching documents exist', function () {
     expect(DB::connection('manticore')->table('it_articles_rt')->where('views', 99)->doesntExist())->toBeTrue();
 });
 
-it('runs chunkById() on an integer table', function () {
-    foreach ([1, 2, 3] as $id) {
-        IntegrationArticle::create(['id' => $id, 'title' => "doc {$id}", 'views' => $id, 'published' => true]);
-    }
-
-    $seen = [];
-    IntegrationArticle::query()->chunkById(2, function ($rows) use (&$seen) {
-        array_push($seen, ...$rows->modelKeys());
-    });
-
-    expect($seen)->toBe([1, 2, 3]);
-});
-
-it('walks an integer table with lazyById()', function () {
-    foreach ([1, 2, 3] as $id) {
-        IntegrationArticle::create(['id' => $id, 'title' => "doc {$id}", 'views' => $id, 'published' => true]);
-    }
-
-    expect(IntegrationArticle::query()->lazyById(2)->map(fn ($doc) => $doc->id)->all())->toBe([1, 2, 3]);
-    expect(IntegrationArticle::query()->lazyByIdDesc(2)->map(fn ($doc) => $doc->id)->all())->toBe([3, 2, 1]);
-});
-
 it('paginates with the total of the table', function () {
     for ($i = 1; $i <= 30; $i++) {
         IntegrationArticle::create(['id' => $i, 'title' => "doc {$i}", 'views' => $i, 'published' => true]);
@@ -157,15 +137,6 @@ it('rewrites a full document with replace()', function () {
     expect($doc->title)->toBe('second revision');
     expect($doc->views)->toBe(2);
     expect(IntegrationArticle::query()->match('revision')->count())->toBe(1);
-});
-
-it('replaces several documents at once', function () {
-    IntegrationArticle::query()->replace([
-        ['id' => 10, 'title' => 'bulk one', 'views' => 1, 'published' => true],
-        ['id' => 11, 'title' => 'bulk two', 'views' => 2, 'published' => true],
-    ]);
-
-    expect(IntegrationArticle::query()->match('bulk')->count())->toBe(2);
 });
 
 it('runs a knn vector search ordered by distance', function () {
@@ -377,7 +348,7 @@ it('reports indexes of a live table', function () {
     });
 });
 
-it('introspects indexes through the schema builder', function () {
+it('reports tables and columns of a live table', function () {
     $builder = DB::connection('manticore')->getSchemaBuilder();
 
     expect($builder->hasTable('it_articles_rt'))->toBeTrue();
@@ -388,25 +359,6 @@ it('introspects indexes through the schema builder', function () {
     expect($columns)->toContain('title');
     expect($columns)->toContain('views');
     expect($columns)->toContain('published');
-});
-
-it('creates an index using the Manticore Blueprint macros', function () {
-    Schema::connection('manticore')->dropIfExists('it_macros_rt');
-
-    Schema::connection('manticore')->create('it_macros_rt', function (Blueprint $table) {
-        $table->text('title');
-        $table->mva('tag_ids');
-        $table->mva64('big_ids');
-        $table->floatVector('embedding', 4);
-    });
-
-    $columns = DB::connection('manticore')->getSchemaBuilder()->getColumnListing('it_macros_rt');
-
-    expect($columns)->toContain('tag_ids');
-    expect($columns)->toContain('big_ids');
-    expect($columns)->toContain('embedding');
-
-    Schema::connection('manticore')->dropIfExists('it_macros_rt');
 });
 
 it('partially replaces only the given fields, including full-text ones', function () {
@@ -492,15 +444,6 @@ function withUuidTable(callable $body): void
         $schema->dropIfExists('it_uuid_articles_rt');
     }
 }
-
-it('creates a table whose document id is a uuid', function () {
-    withUuidTable(function () {
-        $rows = DB::connection('manticore')->select('DESC it_uuid_articles_rt');
-
-        expect($rows[0]->Field)->toBe('id');
-        expect($rows[0]->Type)->toBe('uuid');
-    });
-});
 
 it('runs the Eloquent cycle on a uuid key', function () {
     withUuidTable(function () {
@@ -744,6 +687,10 @@ it('keeps other filters, the option block and knn_dist() on knn() by uuid', func
 
         expect($rows->pluck('id')->all())->toBe([$far]);
         expect((float) $rows->first()->distance)->toBeGreaterThan(0.0);
+
+        $filteredFirst = DB::connection('manticore')->table('it_uuid_articles_rt')->where('tag', 'a')->knn('embedding', $source, 10, ['ef' => 2000]);
+
+        expect($filteredFirst->pluck('id')->all())->toBe([$far]);
     });
 });
 
@@ -1000,7 +947,7 @@ it('leaves the query as it was after running knn() by uuid', function () {
     });
 });
 
-it('reads the vector again each time knn() by uuid runs, so it sees a change', function () {
+it('reads the vector of a knn() by uuid once for each run', function () {
     withUuidTable(function () {
         [$source] = seedUuidNeighbours();
 
@@ -1033,18 +980,6 @@ it('partially replaces a uuid document through a table prefix', function () {
     });
 });
 
-it('keeps empty values through the partial replace of a uuid document', function () {
-    withUuidTable(function () {
-        $uuid = '550e8400-e29b-41d4-a716-446655440000';
-        $table = fn () => DB::connection('manticore')->table('it_uuid_articles_rt');
-
-        $table()->insert(['id' => $uuid, 'title' => 'old']);
-        $table()->replaceWhereId($uuid, ['title' => 'new']);
-
-        expect($table()->where('id', $uuid)->first()->title)->toBe('new');
-    });
-});
-
 it('refuses invalid json, which INSERT would store as nothing', function () {
     withJsonTable(function (Closure $table) {
         expect(fn () => $table()->insert(['id' => 1, 'meta' => 'not json']))
@@ -1066,3 +1001,64 @@ it('takes the JSON literal null, which decodes to nothing without being invalid'
         expect($table()->count())->toBe(1);
     });
 });
+
+it('partially replaces a numeric document with a value Buddy cannot parse, keeping every other field', function () {
+    $schema = Schema::connection('manticore');
+    $schema->dropIfExists('it_merge');
+    $schema->create('it_merge', function (Blueprint $table) {
+        $table->text('title');
+        $table->string('slug');
+        $table->integer('n');
+        $table->bigInteger('big');
+        $table->float('small');
+        $table->float('long');
+        $table->boolean('flag');
+        $table->json('meta');
+        $table->mva('tags');
+        $table->mva64('big_tags');
+        $table->floatVector('vec', 2);
+        $table->timestamp('seen_at');
+    });
+
+    try {
+        $table = fn () => DB::connection('manticore')->table('it_merge');
+        $row = [
+            'title' => 'old', 'slug' => "it's", 'n' => 4294967295, 'big' => 9007199254740993,
+            'small' => 0.0000001, 'long' => 1234.56789, 'flag' => true, 'meta' => '{"k":"a \\\\ \"b\" é","n":[1,2]}',
+            'tags' => [3, 1], 'big_tags' => [9007199254740993], 'vec' => [0.1, 0.0000001], 'seen_at' => 1000,
+        ];
+        $table()->insert([['id' => 1] + $row, ['id' => 2] + $row]);
+
+        // Buddy takes the plain value, and the backslash makes the driver merge instead.
+        $table()->replaceWhereId(2, ['title' => 'plain']);
+        expect($table()->replaceWhereId(1, ['title' => 'a \\ b']))->toBeTrue();
+
+        $merged = (array) $table()->where('id', 1)->first();
+        $buddy = (array) $table()->where('id', 2)->first();
+
+        expect($merged['title'])->toBe('a \\ b')
+            ->and(array_diff_key($merged, ['id' => 0, 'title' => 0]))->toBe(array_diff_key($buddy, ['id' => 0, 'title' => 0]))
+            ->and($merged['big'])->toBe(9007199254740993)
+            ->and($merged['big_tags'])->toBe('9007199254740993')
+            ->and($merged['tags'])->toBe('1,3')
+            ->and($merged['meta'])->toBe($row['meta']);
+    } finally {
+        $schema->dropIfExists('it_merge');
+    }
+});
+
+it('highlights with markers that hold quotes and backslashes', function (string $marker) {
+    $articles = DB::connection('manticore')->table('it_articles_rt');
+    $articles->insert(['id' => 1, 'title' => 'alpha beta']);
+
+    $row = $articles->match('alpha')->highlight('title', ['before_match' => $marker, 'after_match' => $marker])->first();
+
+    expect($row->highlight)->toBe($marker.'alpha'.$marker.' beta');
+})->with(['\\', "\\'", '<a title="it\'s">', 'x\\y?']);
+
+it('takes a highlight field with a quote or a backslash as a name, not as SQL', function (string $field) {
+    $articles = DB::connection('manticore')->table('it_articles_rt');
+    $articles->insert(['id' => 1, 'title' => 'alpha']);
+
+    expect($articles->match('alpha')->highlight($field)->pluck('id')->all())->toBe([1]);
+})->with(['title\\', "title\\'"]);

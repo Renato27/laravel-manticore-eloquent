@@ -19,14 +19,16 @@ class ManticoreSchemaGrammar extends Grammar
     protected $modifiers = [];
 
     /**
-     * Compile CREATE TABLE. The optional $connection keeps one signature valid across
-     * Laravel 10/11 (which passes it in) and Laravel 12 (where the grammar holds its own).
+     * Compile CREATE TABLE, declaring id when there is no other column, since a table needs one.
+     * $connection is passed by Laravel 10/11, while on 12 the grammar holds its own.
      *
+     * @param  Blueprint  $blueprint
+     * @param  Fluent  $command
      * @param  Connection|null  $connection
+     * @return string
      */
     public function compileCreate(Blueprint $blueprint, Fluent $command, $connection = null): string
     {
-        // A table needs a column to be declared, and the id is the one that is always there.
         $columns = implode(', ', $this->getManticoreColumns($blueprint->getAddedColumns()) ?: ['`id` bigint']);
 
         $sql = sprintf('create table %s (%s)', $this->wrapTable($blueprint), $columns);
@@ -49,6 +51,9 @@ class ManticoreSchemaGrammar extends Grammar
     /**
      * Collect table-level Manticore options (min_infix_len, morphology, …) declared via the
      * Blueprint macros, and render them as the trailing key='value' pairs of CREATE TABLE.
+     *
+     * @param  Blueprint  $blueprint
+     * @return string
      */
     protected function getManticoreTableOptions(Blueprint $blueprint): string
     {
@@ -67,22 +72,24 @@ class ManticoreSchemaGrammar extends Grammar
         $pairs = [];
 
         foreach ($options as $key => $value) {
-            $pairs[] = $key."='".str_replace("'", "\\'", (string) $value)."'";
+            $pairs[] = $key."='".addcslashes((string) $value, "\\'")."'";
         }
 
         return implode(' ', $pairs);
     }
 
     /**
-     * One ALTER per column — Manticore adds columns one at a time.
+     * One ALTER per column, as Manticore adds them one at a time. Laravel 10 runs one command for
+     * all the added columns, and later versions one for each.
      *
+     * @param  Blueprint  $blueprint
+     * @param  Fluent  $command
      * @return array<int, string>
      */
     public function compileAdd(Blueprint $blueprint, Fluent $command): array
     {
         $table = $this->wrapTable($blueprint);
 
-        // Laravel 10 runs one command for all the added columns, and later versions one for each.
         $columns = isset($command->column) ? [$command->column] : $blueprint->getAddedColumns();
 
         return array_map(fn (string $column) => "alter table {$table} add column {$column}", $this->getManticoreColumns($columns));
@@ -90,6 +97,10 @@ class ManticoreSchemaGrammar extends Grammar
 
     /**
      * Compile DROP TABLE.
+     *
+     * @param  Blueprint  $blueprint
+     * @param  Fluent  $command
+     * @return string
      */
     public function compileDrop(Blueprint $blueprint, Fluent $command): string
     {
@@ -98,6 +109,10 @@ class ManticoreSchemaGrammar extends Grammar
 
     /**
      * Compile DROP TABLE IF EXISTS.
+     *
+     * @param  Blueprint  $blueprint
+     * @param  Fluent  $command
+     * @return string
      */
     public function compileDropIfExists(Blueprint $blueprint, Fluent $command): string
     {
@@ -106,6 +121,10 @@ class ManticoreSchemaGrammar extends Grammar
 
     /**
      * Compile a table rename.
+     *
+     * @param  Blueprint  $blueprint
+     * @param  Fluent  $command
+     * @return string
      */
     public function compileRename(Blueprint $blueprint, Fluent $command): string
     {
@@ -113,32 +132,54 @@ class ManticoreSchemaGrammar extends Grammar
     }
 
     /**
-     * Manticore can only change a column from int to bigint.
+     * Change int to bigint, or vector model options, one per statement. Anything but the options
+     * and macro defaults is refused, as it would be ignored. Laravel 10 sends one command for all.
      *
      * @see https://manual.manticoresearch.com/Updating_table_schema_and_settings
      *
+     * @param  Blueprint  $blueprint
+     * @param  Fluent  $command
+     * @param  Connection|null  $connection
      * @return array<int, string>
      *
      * @throws LogicException
      */
     public function compileChange(Blueprint $blueprint, Fluent $command, $connection = null)
     {
-        // Laravel 10 runs one command for all the changed columns, and later versions one for each.
         $columns = isset($command->column) ? [$command->column] : $blueprint->getChangedColumns();
+        $statements = [];
 
-        return array_map(function ($column) use ($blueprint) {
-            if ($column->type !== 'bigInteger') {
-                throw new LogicException("Manticore can only change a column to bigInteger, so it cannot change [{$column->name}] to [{$column->type}].");
+        foreach ($columns as $column) {
+            $alter = 'alter table '.$this->wrapTable($blueprint).' modify column '.$this->wrap($column);
+
+            if ($column->type === 'bigInteger') {
+                $statements[] = $alter.' bigint';
+
+                continue;
             }
 
-            return 'alter table '.$this->wrapTable($blueprint).' modify column '.$this->wrap($column).' bigint';
-        }, $columns);
+            if (! in_array($column->type, ['floatVector', 'floatVectorArray'], true)) {
+                throw new LogicException("Manticore can only change a column to bigInteger, or the knnOptions of a vector column, so it cannot change [{$column->name}] to [{$column->type}].");
+            }
+
+            if (empty($column->knnOptions) || $column->dims !== null || $column->knnType !== 'hnsw' || $column->similarity !== 'L2') {
+                throw new LogicException("Manticore can only change the knnOptions of [{$column->name}], so pass at least one, and leave dims, knnType and similarity out.");
+            }
+
+            foreach ($column->knnOptions as $key => $value) {
+                $statements[] = $alter.' '.$key."='".addcslashes((string) $value, "\\'")."'";
+            }
+        }
+
+        return $statements;
     }
 
     /**
      * Manticore has no foreign keys to declare, so the column stays and the constraint is left out,
      * as with indexes.
      *
+     * @param  Blueprint  $blueprint
+     * @param  Fluent  $command
      * @return null
      */
     public function compileForeign(Blueprint $blueprint, Fluent $command)
@@ -147,8 +188,10 @@ class ManticoreSchemaGrammar extends Grammar
     }
 
     /**
-     * See compileForeign().
+     * Manticore has no foreign keys, so there is none to drop.
      *
+     * @param  Blueprint  $blueprint
+     * @param  Fluent  $command
      * @return null
      */
     public function compileDropForeign(Blueprint $blueprint, Fluent $command)
@@ -161,6 +204,8 @@ class ManticoreSchemaGrammar extends Grammar
      *
      * @see https://manual.manticoresearch.com/Creating_a_table/Data_types
      *
+     * @param  Blueprint  $blueprint
+     * @param  Fluent  $command
      * @return null
      */
     public function compileFulltext(Blueprint $blueprint, Fluent $command)
@@ -169,8 +214,10 @@ class ManticoreSchemaGrammar extends Grammar
     }
 
     /**
-     * See compileFulltext().
+     * A text field is already full-text indexed, so there is no separate index to drop.
      *
+     * @param  Blueprint  $blueprint
+     * @param  Fluent  $command
      * @return null
      */
     public function compileDropFullText(Blueprint $blueprint, Fluent $command)
@@ -181,6 +228,8 @@ class ManticoreSchemaGrammar extends Grammar
     /**
      * Compile one ALTER … DROP COLUMN per dropped column.
      *
+     * @param  Blueprint  $blueprint
+     * @param  Fluent  $command
      * @return array<int, string>
      */
     public function compileDropColumn(Blueprint $blueprint, Fluent $command): array
@@ -197,6 +246,7 @@ class ManticoreSchemaGrammar extends Grammar
      * Column definitions, minus the implicit `id` Manticore manages on its own. A UUID id
      * has to be declared, since that is what makes the table use UUID document ids.
      *
+     * @param  array  $columns
      * @return array<int, string>
      */
     protected function getManticoreColumns(array $columns): array
@@ -219,6 +269,7 @@ class ManticoreSchemaGrammar extends Grammar
      *
      * @see https://manual.manticoresearch.com/Creating_a_table/Data_types
      *
+     * @param  Fluent  $column
      * @return string
      *
      * @throws LogicException
@@ -235,6 +286,9 @@ class ManticoreSchemaGrammar extends Grammar
     /**
      * Full-text searchable field. Defaults to Manticore's implicit `indexed stored`;
      * use ->indexed()/->stored() on the column to spell the options out explicitly.
+     *
+     * @param  Fluent  $column
+     * @return string
      */
     protected function typeText(Fluent $column): string
     {
@@ -254,6 +308,9 @@ class ManticoreSchemaGrammar extends Grammar
     /**
      * UUID document id. Manticore only allows this type on the `id` column and rejects it
      * anywhere else.
+     *
+     * @param  Fluent  $column
+     * @return string
      */
     protected function typeUuid(Fluent $column): string
     {
@@ -262,6 +319,9 @@ class ManticoreSchemaGrammar extends Grammar
 
     /**
      * Plain string attribute (filterable/sortable, not full-text).
+     *
+     * @param  Fluent  $column
+     * @return string
      */
     protected function typeString(Fluent $column): string
     {
@@ -270,6 +330,9 @@ class ManticoreSchemaGrammar extends Grammar
 
     /**
      * Char behaves like a string attribute.
+     *
+     * @param  Fluent  $column
+     * @return string
      */
     protected function typeChar(Fluent $column): string
     {
@@ -278,6 +341,9 @@ class ManticoreSchemaGrammar extends Grammar
 
     /**
      * 32-bit integer attribute.
+     *
+     * @param  Fluent  $column
+     * @return string
      */
     protected function typeInteger(Fluent $column): string
     {
@@ -286,6 +352,9 @@ class ManticoreSchemaGrammar extends Grammar
 
     /**
      * Tiny integers collapse to a 32-bit integer.
+     *
+     * @param  Fluent  $column
+     * @return string
      */
     protected function typeTinyInteger(Fluent $column): string
     {
@@ -294,6 +363,9 @@ class ManticoreSchemaGrammar extends Grammar
 
     /**
      * Small integers collapse to a 32-bit integer.
+     *
+     * @param  Fluent  $column
+     * @return string
      */
     protected function typeSmallInteger(Fluent $column): string
     {
@@ -302,6 +374,9 @@ class ManticoreSchemaGrammar extends Grammar
 
     /**
      * Medium integers collapse to a 32-bit integer.
+     *
+     * @param  Fluent  $column
+     * @return string
      */
     protected function typeMediumInteger(Fluent $column): string
     {
@@ -310,6 +385,9 @@ class ManticoreSchemaGrammar extends Grammar
 
     /**
      * 64-bit integer attribute.
+     *
+     * @param  Fluent  $column
+     * @return string
      */
     protected function typeBigInteger(Fluent $column): string
     {
@@ -318,6 +396,9 @@ class ManticoreSchemaGrammar extends Grammar
 
     /**
      * Floating-point attribute.
+     *
+     * @param  Fluent  $column
+     * @return string
      */
     protected function typeFloat(Fluent $column): string
     {
@@ -326,6 +407,9 @@ class ManticoreSchemaGrammar extends Grammar
 
     /**
      * Doubles are stored as float.
+     *
+     * @param  Fluent  $column
+     * @return string
      */
     protected function typeDouble(Fluent $column): string
     {
@@ -334,6 +418,9 @@ class ManticoreSchemaGrammar extends Grammar
 
     /**
      * Decimals are stored as float — Manticore has no fixed-precision type.
+     *
+     * @param  Fluent  $column
+     * @return string
      */
     protected function typeDecimal(Fluent $column): string
     {
@@ -342,6 +429,9 @@ class ManticoreSchemaGrammar extends Grammar
 
     /**
      * Boolean attribute.
+     *
+     * @param  Fluent  $column
+     * @return string
      */
     protected function typeBoolean(Fluent $column): string
     {
@@ -350,6 +440,9 @@ class ManticoreSchemaGrammar extends Grammar
 
     /**
      * JSON document attribute.
+     *
+     * @param  Fluent  $column
+     * @return string
      */
     protected function typeJson(Fluent $column): string
     {
@@ -358,6 +451,9 @@ class ManticoreSchemaGrammar extends Grammar
 
     /**
      * JSONB maps to the same json type.
+     *
+     * @param  Fluent  $column
+     * @return string
      */
     protected function typeJsonb(Fluent $column): string
     {
@@ -366,6 +462,9 @@ class ManticoreSchemaGrammar extends Grammar
 
     /**
      * Stored as a Unix timestamp.
+     *
+     * @param  Fluent  $column
+     * @return string
      */
     protected function typeTimestamp(Fluent $column): string
     {
@@ -374,6 +473,9 @@ class ManticoreSchemaGrammar extends Grammar
 
     /**
      * Datetimes are stored as a Unix timestamp.
+     *
+     * @param  Fluent  $column
+     * @return string
      */
     protected function typeDateTime(Fluent $column): string
     {
@@ -382,6 +484,9 @@ class ManticoreSchemaGrammar extends Grammar
 
     /**
      * Dates are stored as a Unix timestamp.
+     *
+     * @param  Fluent  $column
+     * @return string
      */
     protected function typeDate(Fluent $column): string
     {
@@ -390,6 +495,9 @@ class ManticoreSchemaGrammar extends Grammar
 
     /**
      * Multi-value attribute (uint set).
+     *
+     * @param  Fluent  $column
+     * @return string
      */
     protected function typeMva(Fluent $column): string
     {
@@ -398,6 +506,9 @@ class ManticoreSchemaGrammar extends Grammar
 
     /**
      * Multi-value attribute (bigint set).
+     *
+     * @param  Fluent  $column
+     * @return string
      */
     protected function typeMva64(Fluent $column): string
     {
@@ -406,6 +517,9 @@ class ManticoreSchemaGrammar extends Grammar
 
     /**
      * Float vector column for KNN / semantic search, with its knn_* options inline.
+     *
+     * @param  Fluent  $column
+     * @return string
      */
     protected function typeFloatVector(Fluent $column): string
     {
@@ -413,12 +527,13 @@ class ManticoreSchemaGrammar extends Grammar
     }
 
     /**
-     * Several vectors per document, with the same knn_* options as a float vector. Without
-     * knn_type the vectors are stored but not searchable, and the column needs no options, as the
-     * manual says. The server takes options there and drops them, a model too, so it never embeds
-     * (ServerLimitsTest shows it). They are refused instead.
+     * Several vectors per document. Without knn_type they are stored, not searchable, and options
+     * are refused, as the server drops them, a model too, so it never embeds.
      *
      * @see https://manual.manticoresearch.com/Creating_a_table/Data_types#Float-vector-array
+     *
+     * @param  Fluent  $column
+     * @return string
      *
      * @throws InvalidArgumentException
      */
@@ -433,60 +548,106 @@ class ManticoreSchemaGrammar extends Grammar
 
     /**
      * A vector type with whichever knn_* options the column sets.
+     *
+     * @param  string  $type
+     * @param  Fluent  $column
+     * @return string
      */
     protected function vectorType(string $type, Fluent $column): string
     {
         $parts = [$type];
 
         if (isset($column->knnType)) {
-            $parts[] = "knn_type='{$column->knnType}'";
+            $parts[] = "knn_type='".addcslashes((string) $column->knnType, "\\'")."'";
         }
 
         if (isset($column->dims)) {
-            $parts[] = "knn_dims='{$column->dims}'";
+            $parts[] = "knn_dims='".addcslashes((string) $column->dims, "\\'")."'";
         }
 
         if (isset($column->similarity)) {
-            $parts[] = "hnsw_similarity='{$column->similarity}'";
+            $parts[] = "hnsw_similarity='".addcslashes((string) $column->similarity, "\\'")."'";
         }
 
         foreach ((array) ($column->knnOptions ?? []) as $key => $value) {
-            $parts[] = $key."='".$value."'";
+            $parts[] = $key."='".addcslashes((string) $value, "\\'")."'";
         }
 
         return implode(' ', $parts);
     }
 
+    /**
+     * Tiny text is a full-text field, as text is.
+     *
+     * @param  Fluent  $column
+     * @return string
+     */
     protected function typeTinyText(Fluent $column): string
     {
         return $this->typeText($column);
     }
 
+    /**
+     * Medium text is a full-text field, as text is.
+     *
+     * @param  Fluent  $column
+     * @return string
+     */
     protected function typeMediumText(Fluent $column): string
     {
         return $this->typeText($column);
     }
 
+    /**
+     * Long text is a full-text field, as text is.
+     *
+     * @param  Fluent  $column
+     * @return string
+     */
     protected function typeLongText(Fluent $column): string
     {
         return $this->typeText($column);
     }
 
+    /**
+     * Enums are stored as a string attribute.
+     *
+     * @param  Fluent  $column
+     * @return string
+     */
     protected function typeEnum(Fluent $column): string
     {
         return 'string';
     }
 
+    /**
+     * Sets are stored as a string attribute.
+     *
+     * @param  Fluent  $column
+     * @return string
+     */
     protected function typeSet(Fluent $column): string
     {
         return 'string';
     }
 
+    /**
+     * IP addresses are stored as a string attribute.
+     *
+     * @param  Fluent  $column
+     * @return string
+     */
     protected function typeIpAddress(Fluent $column): string
     {
         return 'string';
     }
 
+    /**
+     * MAC addresses are stored as a string attribute.
+     *
+     * @param  Fluent  $column
+     * @return string
+     */
     protected function typeMacAddress(Fluent $column): string
     {
         return 'string';
@@ -496,27 +657,54 @@ class ManticoreSchemaGrammar extends Grammar
      * Manticore has no type for a time of day, so it stays as written.
      *
      * @see https://manual.manticoresearch.com/Creating_a_table/Data_types
+     *
+     * @param  Fluent  $column
+     * @return string
      */
     protected function typeTime(Fluent $column): string
     {
         return 'string';
     }
 
+    /**
+     * A time of day with a timezone is stored as a string, as time is.
+     *
+     * @param  Fluent  $column
+     * @return string
+     */
     protected function typeTimeTz(Fluent $column): string
     {
         return 'string';
     }
 
+    /**
+     * Years are stored as an integer.
+     *
+     * @param  Fluent  $column
+     * @return string
+     */
     protected function typeYear(Fluent $column): string
     {
         return 'integer';
     }
 
+    /**
+     * Stored as a Unix timestamp, as timestamp is.
+     *
+     * @param  Fluent  $column
+     * @return string
+     */
     protected function typeTimestampTz(Fluent $column): string
     {
         return 'timestamp';
     }
 
+    /**
+     * Datetimes with a timezone are stored as a Unix timestamp.
+     *
+     * @param  Fluent  $column
+     * @return string
+     */
     protected function typeDateTimeTz(Fluent $column): string
     {
         return 'timestamp';
@@ -526,6 +714,7 @@ class ManticoreSchemaGrammar extends Grammar
      * Wrap an identifier in Manticore backticks, leaving * alone.
      *
      * @param  string  $value
+     * @return string
      */
     protected function wrapValue($value): string
     {
