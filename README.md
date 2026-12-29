@@ -126,6 +126,10 @@ each limit.
   builder + consolidation). If you use it, keep using it for those features: this package
   sits beside it and does not replace it.
 
+## Changelog
+
+See [CHANGELOG.md](CHANGELOG.md) for what changed in each version.
+
 ## Contributing
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for how to run the tests.
