@@ -31,7 +31,7 @@ abstract class ManticoreModel extends Model
      */
     public function getConnectionName()
     {
-        return $this->connection
+        return parent::getConnectionName()
             ?? config('manticore-eloquent.connection', 'manticore');
     }
 }

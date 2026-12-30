@@ -37,6 +37,17 @@ $article->update(['views' => 2]);
 $article->delete();
 ```
 
+On Laravel 13, the same model can be declared with the `Table` and `Unguarded` attributes:
+
+```php
+use Illuminate\Database\Eloquent\Attributes\Table;
+use Illuminate\Database\Eloquent\Attributes\Unguarded;
+
+#[Table(keyType: 'string', incrementing: false, timestamps: false)]
+#[Unguarded]
+class Article extends ManticoreModel {}
+```
+
 ## What differs from integer ids
 
 - **Who generates the id is your choice.** To let Manticore do it, leave the id out and keep

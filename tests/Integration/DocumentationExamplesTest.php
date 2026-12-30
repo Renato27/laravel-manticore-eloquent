@@ -1,5 +1,7 @@
 <?php
 
+use Illuminate\Database\Eloquent\Attributes\Table;
+use Illuminate\Database\Eloquent\Attributes\Unguarded;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\QueryException;
@@ -7,6 +9,7 @@ use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
+use ManticoreEloquent\Attributes\SearchableAs;
 use ManticoreEloquent\Concerns\HasManticore;
 use ManticoreEloquent\Eloquent\Casts\VectorArrayCast;
 use ManticoreEloquent\Eloquent\Casts\VectorCast;
@@ -36,6 +39,12 @@ class DocsCompany extends Model
     }
 }
 
+#[SearchableAs('docs_companies_rt')]
+class DocsAttributeCompany extends Model
+{
+    use HasManticore;
+}
+
 class DocsUuidArticle extends ManticoreModel
 {
     protected $table = 'docs_plain_rt';
@@ -48,6 +57,10 @@ class DocsUuidArticle extends ManticoreModel
 
     protected $keyType = 'string';
 }
+
+#[Table('docs_plain_rt', keyType: 'string', incrementing: false, timestamps: false)]
+#[Unguarded]
+class DocsAttributeUuidArticle extends ManticoreModel {}
 
 class DocsChunkedArticle extends ManticoreModel
 {
@@ -170,7 +183,8 @@ it('runs the README gateway example', function () {
     });
     docsTable('docs_companies_rt')->insert(['id' => 1, 'name' => 'fintech one']);
 
-    expect(DocsCompany::manticore()->match('fintech')->paginate()->total())->toBe(1);
+    expect(DocsCompany::manticore()->match('fintech')->paginate()->total())->toBe(1)
+        ->and(DocsAttributeCompany::manticore()->match('fintech')->paginate()->total())->toBe(1);
 });
 
 it('runs the querying guide', function () {
@@ -199,7 +213,7 @@ it('replaces through Eloquent, returning the builder as the guide says', functio
     expect(fn () => DocsArticle::query()->replace(['id' => 1, 'no_such_column' => 'x']))->toThrow(QueryException::class);
 });
 
-it('runs the uuid guide', function () {
+it('runs the uuid guide', function (string $model) {
     docsSchema()->create('docs_plain_rt', function (Blueprint $table) {
         $table->uuid('id');
         $table->text('title');
@@ -208,16 +222,18 @@ it('runs the uuid guide', function () {
 
     $uuid = '550e8400-e29b-41d4-a716-446655440000';
 
-    $article = DocsUuidArticle::create(['id' => $uuid, 'title' => 'Hello', 'views' => 1]);
-    expect(DocsUuidArticle::find($uuid)->title)->toBe('Hello');
-    expect(DocsUuidArticle::where('id', $uuid)->first()->id)->toBe($uuid);
+    $article = $model::create(['id' => $uuid, 'title' => 'Hello', 'views' => 1]);
+    expect($model::find($uuid)->title)->toBe('Hello');
+    expect($model::where('id', $uuid)->first()->id)->toBe($uuid);
 
     $article->update(['views' => 2]);
-    expect(DocsUuidArticle::find($uuid)->views)->toBe(2);
+    expect($model::find($uuid)->views)->toBe(2);
 
     $article->delete();
-    expect(DocsUuidArticle::find($uuid))->toBeNull();
-});
+    expect($model::find($uuid))->toBeNull();
+})->with(fn () => class_exists(Table::class)
+    ? [DocsUuidArticle::class, DocsAttributeUuidArticle::class]
+    : [DocsUuidArticle::class]);
 
 it('runs the vector search guide', function () {
     docsSchema()->create('docs_plain_rt', function (Blueprint $table) {

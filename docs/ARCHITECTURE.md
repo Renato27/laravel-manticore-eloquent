@@ -19,6 +19,7 @@ where Manticore's SQL differs from MySQL.
 ```
 src/
 ├── ManticoreEloquentServiceProvider.php   — registers the driver, connection and schema macros
+├── Attributes/SearchableAs.php            — names the index manticore() queries
 ├── Concerns/HasManticore.php              — trait: Model::manticore() gateway
 ├── Eloquent/ManticoreModel.php            — base model whose default connection is Manticore
 └── Database/
@@ -38,7 +39,7 @@ src/
 ## How the gateway works
 
 `Model::manticore()` creates the instance, switches its connection to the registered one
-(`manticore`), sets the table from `searchableAs()` (or `$table`) and returns `newQuery()` —
+(`manticore`), sets the table from `#[SearchableAs]` or `searchableAs()` (or `$table`) and returns `newQuery()` —
 a standard Eloquent Builder. Because `Connection::query()` returns the
 `ManticoreQueryBuilder`, the full-text helpers (`match`, `option`, etc.) are available in the
 chain (the Eloquent Builder forwards unknown methods to the base query builder).
