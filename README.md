@@ -74,6 +74,21 @@ Article::where('id', 10)->update(['published' => false]);
 Article::destroy(10);
 ```
 
+On Laravel 13, the model attributes work too:
+
+```php
+use Illuminate\Database\Eloquent\Attributes\Table;
+use Illuminate\Database\Eloquent\Attributes\Unguarded;
+use ManticoreEloquent\Eloquent\ManticoreModel;
+
+#[Table('articles_rt')]
+#[Unguarded]
+class Article extends ManticoreModel
+{
+    protected $casts = ['published' => 'boolean'];
+}
+```
+
 ### Option B — a relational model that can also be queried via Manticore
 
 Add the `HasManticore` trait; the model keeps its normal DB connection, and
@@ -96,6 +111,21 @@ class Company extends Model
 Company::query()->where('id', 1)->first();          // relational DB
 Company::manticore()->match('fintech')->paginate(); // Manticore
 ```
+
+A fixed index name can also be an attribute, on every supported Laravel version:
+
+```php
+use ManticoreEloquent\Attributes\SearchableAs;
+
+#[SearchableAs('companies_rt')]
+class Company extends Model
+{
+    use HasManticore;
+}
+```
+
+Keep `searchableAs()` for a name computed at runtime. The class nearest to the model wins, and on the
+same class the attribute beats the method, so it also works beside Laravel Scout's `Searchable` trait.
 
 ## Before you start
 

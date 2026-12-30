@@ -7,13 +7,16 @@ use Illuminate\Database\Eloquent\Builder as EloquentBuilder;
 use Illuminate\Database\Eloquent\Casts\AsEncryptedArrayObject;
 use Illuminate\Database\Eloquent\Casts\AsEncryptedCollection;
 use Illuminate\Support\Str;
+use ManticoreEloquent\Attributes\SearchableAs;
 use ManticoreEloquent\Database\ManticoreConnection;
+use ReflectionClass;
+use ReflectionMethod;
 
 trait HasManticore
 {
     /**
      * Query this model through Manticore on demand, leaving its normal connection alone.
-     * Honors a searchableAs() method to pick the index name.
+     * Honors the SearchableAs attribute or a searchableAs() method to pick the index name.
      *
      * @return EloquentBuilder
      */
@@ -24,12 +27,34 @@ trait HasManticore
         $instance = new static;
         $instance->setConnection($connection);
 
-        if (method_exists($instance, 'searchableAs')) {
-            $index = $instance->searchableAs();
+        $index = $instance->manticoreIndex();
+
+        if ($index !== null) {
             $instance->setTable(is_array($index) ? implode(',', $index) : (string) $index);
         }
 
         return $instance->newQuery();
+    }
+
+    /**
+     * The index named nearest in the class hierarchy. On one class the attribute beats searchableAs(),
+     * which Laravel Scout's trait always adds. Null without either, so the model keeps its own table.
+     *
+     * @return mixed
+     */
+    protected function manticoreIndex(): mixed
+    {
+        for ($class = new ReflectionClass($this); $class; $class = $class->getParentClass()) {
+            if ($attributes = $class->getAttributes(SearchableAs::class)) {
+                return $attributes[0]->newInstance()->index;
+            }
+
+            if (method_exists($this, 'searchableAs') && (new ReflectionMethod($this, 'searchableAs'))->class === $class->getName()) {
+                return $this->searchableAs();
+            }
+        }
+
+        return null;
     }
 
     /**

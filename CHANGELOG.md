@@ -5,6 +5,17 @@ This file starts at 4.2.0. Earlier versions are listed under the
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org).
 
+## [4.3.0] - 2026-12-30
+
+### Added
+
+- `#[SearchableAs]` attribute, an alternative to the `searchableAs()` method of `HasManticore`.
+
+### Fixed
+
+- `getConnectionName()` of a `ManticoreModel` returned the enum, not its value, for
+  `#[Connection]` with an enum.
+
 ## [4.2.0] - 2026-12-29
 
 ### Check before upgrading
@@ -74,4 +85,5 @@ Tables:
   escaped.
 - `db:table` failed with an undefined array key.
 
+[4.3.0]: https://github.com/Renato27/laravel-manticore-eloquent/compare/v4.2.0...v4.3.0
 [4.2.0]: https://github.com/Renato27/laravel-manticore-eloquent/compare/v4.1.0...v4.2.0
